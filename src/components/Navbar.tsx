@@ -52,18 +52,35 @@ export const Navbar: React.FC<NavbarProps> = ({
   return (
     <header className="w-full max-w-full h-14 sm:h-16 px-2 sm:px-4 lg:px-6 border-b border-[#E2E8F0] dark:border-[#2A2D34] bg-white dark:bg-[#1C1E22] sticky top-0 z-30 flex items-center shrink-0 transition-colors">
       <div className="max-w-[1600px] mx-auto w-full flex items-center justify-between gap-1.5 sm:gap-3 flex-nowrap">
-        {/* 1. Left: Rounded Blue Logo + AudioCar Drive title & discreet folder subtitle */}
+        {/* 1. Left: Custom Cyan Neon Logo + AudioCar Drive title & subtitle */}
         <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
-          <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-[#3B82F6] flex items-center justify-center text-white shadow-sm shadow-[#3B82F6]/30 shrink-0">
-            <Disc3 className="w-4 h-4 sm:w-5 sm:h-5 animate-spin-slow" />
+          <div className="w-8 h-8 sm:w-11 sm:h-11 rounded-2xl bg-gradient-to-br from-cyan-950 via-slate-900 to-cyan-900 border border-cyan-400/70 shadow-[0_0_14px_rgba(6,182,212,0.5)] flex items-center justify-center shrink-0 relative overflow-hidden">
+            <svg className="w-5 h-5 sm:w-6 sm:h-6" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+              {/* Open Folder Base & Flap */}
+              <path d="M4 10C4 8.89543 4.89543 8 6 8H12L15 11H26C27.1046 11 28 11.8954 28 13V24C28 25.1046 27.1046 26 26 26H6C4.89543 26 4 25.1046 4 24V10Z" fill="#0E7490" fillOpacity="0.5" stroke="#22D3EE" strokeWidth="1.5" strokeLinejoin="round"/>
+              <path d="M4 14H28V24C28 25.1046 27.1046 26 26 26H6C4.89543 26 4 25.1046 4 24V14Z" fill="#0891B2" fillOpacity="0.85" stroke="#22D3EE" strokeWidth="1.5"/>
+              
+              {/* Compact Disc */}
+              <circle cx="15" cy="18" r="5" fill="#1E293B" stroke="#38BDF8" strokeWidth="1.2"/>
+              <circle cx="15" cy="18" r="1.5" fill="#22D3EE"/>
+              
+              {/* Google Drive tricolor badges */}
+              <path d="M23 13L25 16H21L23 13Z" fill="#FBBF24"/>
+              <path d="M20 16L22 19H18L20 16Z" fill="#34D399"/>
+              <path d="M24 16L26 19H22L24 16Z" fill="#60A5FA"/>
+
+              {/* Musical Notes & Audio Waves */}
+              <path d="M8 18V21M10 17V21" stroke="#F43F5E" strokeWidth="1.2" strokeLinecap="round"/>
+              <circle cx="8" cy="22" r="1" fill="#F43F5E"/>
+              <circle cx="10" cy="21" r="1" fill="#F43F5E"/>
+            </svg>
           </div>
           <div className="min-w-0 flex-1">
             <h1 className="text-xs sm:text-base lg:text-lg font-bold tracking-tight text-[#0F172A] dark:text-[#F8FAFC] truncate leading-tight">
               AudioCar Drive
             </h1>
-            <p className="text-[10px] sm:text-xs text-[#475569] dark:text-[#94A3B8] flex items-center gap-1 truncate">
-              <Folder className="w-2.5 h-2.5 sm:w-3 sm:h-3 shrink-0 text-[#3B82F6] dark:text-[#4DA8FF]" />
-              <span className="truncate">{folderName}</span>
+            <p className="text-[10px] sm:text-xs text-[#475569] dark:text-[#94A3B8] truncate">
+              Tu música personal en la nube
             </p>
           </div>
         </div>
