@@ -21,6 +21,8 @@ export class AudioEngine {
   private currentAbortController: AbortController | null = null;
   private activeTrack: Track | null = null;
   private currentBlobUrl: string | null = null;
+  private userIntendedPlaying: boolean = false;
+  private watchdogInterval: any = null;
 
   private onTimeUpdateCallback: ((time: number, duration: number) => void) | null = null;
   private onTrackEndCallback: (() => void) | null = null;
@@ -40,6 +42,35 @@ export class AudioEngine {
     this.audio.dataset.engine = 'audiocar-drive-primary';
     this.setupListeners();
     this.registerExclusiveMediaSessionHandlers();
+    this.startAntiFreezeWatchdog();
+  }
+
+  private startAntiFreezeWatchdog() {
+    if (this.watchdogInterval) clearInterval(this.watchdogInterval);
+    this.watchdogInterval = setInterval(async () => {
+      if (!this.userIntendedPlaying) return;
+
+      // 1. Resume Web Audio context if Chromium attempted to suspend it
+      if (this.audioCtx && this.audioCtx.state === 'suspended') {
+        await this.audioCtx.resume().catch(() => {});
+      }
+
+      // 2. Ensure sub-audible oscillator keep-alive and WakeLock remain active
+      this.startAudioFocusKeepAlive();
+      await this.acquireWakeLock();
+
+      // 3. Re-assert MediaSession playing state to Tesla OS media daemon
+      this.enforceTeslaExclusiveMediaSessionPlaying();
+
+      // 4. Recover immediately if the browser paused <audio> autonomously (without user pause)
+      if (this.audio.paused && !this.audio.ended && this.audio.src) {
+        this.audio.play().catch(() => {
+          if (this.onPlayActionCallback) {
+            this.onPlayActionCallback();
+          }
+        });
+      }
+    }, 25000);
   }
 
   public getCurrentRequestId(): number {
@@ -109,7 +140,7 @@ export class AudioEngine {
    * Acquires Screen/System WakeLock so the automotive browser never throttles background timers or audio buffers
    */
   private async acquireWakeLock() {
-    if ('wakeLock' in navigator && !this.wakeLock) {
+    if ('wakeLock' in navigator && (!this.wakeLock || this.wakeLock.released)) {
       try {
         this.wakeLock = await (navigator as any).wakeLock.request('screen');
         this.wakeLock.addEventListener('release', () => {
@@ -223,6 +254,7 @@ export class AudioEngine {
     });
 
     this.audio.addEventListener('play', () => {
+      this.userIntendedPlaying = true;
       this.enforceTeslaExclusiveMediaSessionPlaying();
       if (this.onStateChangeCallback) {
         this.onStateChangeCallback(true);
@@ -230,6 +262,7 @@ export class AudioEngine {
     });
 
     this.audio.addEventListener('playing', () => {
+      this.userIntendedPlaying = true;
       this.enforceTeslaExclusiveMediaSessionPlaying();
       if (this.onStateChangeCallback) {
         this.onStateChangeCallback(true);
@@ -266,8 +299,14 @@ export class AudioEngine {
     });
 
     this.audio.addEventListener('stalled', () => {
-      if (!this.audio.paused && this.audio.src) {
+      if (this.userIntendedPlaying && this.audio.src) {
         this.audio.play().catch(() => {});
+      }
+    });
+
+    this.audio.addEventListener('waiting', () => {
+      if (this.userIntendedPlaying && this.audio.src) {
+        this.startAudioFocusKeepAlive();
       }
     });
   }
@@ -614,6 +653,7 @@ export class AudioEngine {
   }
 
   public pausePlaybackPreservingSession() {
+    this.userIntendedPlaying = false;
     this.audio.pause();
     if ('mediaSession' in navigator) {
       try {
@@ -628,6 +668,7 @@ export class AudioEngine {
   }
 
   public resumeOrReloadActiveTrack(): boolean {
+    this.userIntendedPlaying = true;
     this.stopAllOtherAudioSources();
     this.initWebAudio();
     this.startAudioFocusKeepAlive();
@@ -666,6 +707,7 @@ export class AudioEngine {
   }
 
   public stopAndCleanup() {
+    this.userIntendedPlaying = false;
     this.playRequestId++;
     if (this.currentAbortController) {
       this.currentAbortController.abort();

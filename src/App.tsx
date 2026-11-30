@@ -173,6 +173,36 @@ export default function App() {
     return () => clearInterval(interval);
   }, [playbackState.isPlaying, playbackState.currentTrack, persistDriveSession]);
 
+  // Proactive OAuth2 token refresh before the 55-minute Google Drive expiration cutoff
+  useEffect(() => {
+    if (!isAuthenticated) return;
+
+    const checkAndProactivelyRefreshToken = async () => {
+      const expiresAt = Number(localStorage.getItem('audiocar_expires_at') || 0);
+      const timeRemainingMs = expiresAt - Date.now();
+      // Renew proactively if less than 15 minutes remain on the 60-min token (around minute 42-45)
+      if (!GoogleDriveAuth.getStoredToken() || timeRemainingMs < 15 * 60 * 1000) {
+        const freshToken = await GoogleDriveAuth.silentRefresh();
+        if (freshToken) {
+          setToken(freshToken);
+          tokenRef.current = freshToken;
+          const state = playbackStateRef.current;
+          if (state.isPlaying && state.queue.length > 0) {
+            audioEngine.prewarmNextTracks(
+              state.queue,
+              state.queueIndex,
+              freshToken,
+              settingsRef.current.bufferAheadCount
+            );
+          }
+        }
+      }
+    };
+
+    const interval = setInterval(checkAndProactivelyRefreshToken, 3 * 60 * 1000);
+    return () => clearInterval(interval);
+  }, [isAuthenticated]);
+
   // Initialize single exclusive audio engine, MediaSession, and instant IndexedDB session restore on mount
   useEffect(() => {
     audioEngine.stopAllOtherAudioSources();
