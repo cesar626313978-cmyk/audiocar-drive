@@ -5,7 +5,7 @@ interface AudioVisualizerProps {
   isPlaying: boolean;
 }
 
-const BAR_COUNT = 56;
+const BAR_COUNT = 52;
 const FFT_BINS = 128;
 
 export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({ isPlaying }) => {
@@ -30,14 +30,14 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({ isPlaying }) =
     if (!ctx) return;
 
     let logicalWidth = canvas.clientWidth || 560;
-    let logicalHeight = canvas.clientHeight || 88;
+    let logicalHeight = canvas.clientHeight || 110;
 
     const updateCanvasResolution = () => {
       if (!canvas) return;
       const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
       const rect = canvas.getBoundingClientRect();
       logicalWidth = Math.max(240, rect.width || 560);
-      logicalHeight = Math.max(48, rect.height || 88);
+      logicalHeight = Math.max(48, rect.height || 110);
 
       canvas.width = Math.round(logicalWidth * dpr);
       canvas.height = Math.round(logicalHeight * dpr);
@@ -54,23 +54,21 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({ isPlaying }) =
     });
     resizeObserver.observe(canvas);
 
-    const drawCapsule = (x: number, y: number, w: number, h: number, radius: number) => {
+    const drawRoundedRect = (x: number, y: number, w: number, h: number, radius: number) => {
+      if (h <= 0) return;
       const r = Math.min(radius, w / 2, h / 2);
       ctx.beginPath();
       if (typeof ctx.roundRect === 'function') {
-        ctx.roundRect(x, y, w, h, r);
+        ctx.roundRect(x, y, w, h, [r, r, 0, 0]);
       } else {
-        ctx.moveTo(x + r, y);
-        ctx.lineTo(x + w - r, y);
-        ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-        ctx.lineTo(x + w, y + h - r);
-        ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-        ctx.lineTo(x + r, y + h);
-        ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+        ctx.moveTo(x, y + h);
         ctx.lineTo(x, y + r);
         ctx.quadraticCurveTo(x, y, x + r, y);
+        ctx.lineTo(x + w - r, y);
+        ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+        ctx.lineTo(x + w, y + h);
+        ctx.closePath();
       }
-      ctx.closePath();
       ctx.fill();
     };
 
@@ -87,41 +85,36 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({ isPlaying }) =
       const freqData = freqBufferRef.current;
 
       const hasRealAudioData = activePlaying && audioEngine.getFrequencyData(freqData);
-      phaseRef.current += 0.048;
+      phaseRef.current += 0.052;
       const t = phaseRef.current;
 
-      const halfCount = BAR_COUNT / 2;
       let allSettledAtRest = true;
 
       for (let i = 0; i < BAR_COUNT; i++) {
-        const distFromCenter = Math.abs(i - (halfCount - 0.5)) / halfCount;
+        const normalizedPos = i / (BAR_COUNT - 1); // 0 to 1 across width
         let targetAmplitude = 0;
 
         if (activePlaying) {
           if (hasRealAudioData) {
+            // Map frequency bins across the 52 vertical bars with bass in center/left, treble on right
             const binIndex = Math.min(
               FFT_BINS - 1,
-              Math.floor(Math.pow(distFromCenter, 1.15) * 48) + (i % 2)
+              Math.floor(Math.pow(normalizedPos, 1.2) * 50) + (i % 2)
             );
             const rawVal = freqData[binIndex] / 255;
-            const eqLift = 1 + distFromCenter * 0.65;
-            const envelope = 1 - Math.pow(distFromCenter, 2.2) * 0.25;
-            targetAmplitude = Math.min(1, Math.pow(rawVal * eqLift, 1.1) * envelope);
+            const envelope = 1 - Math.abs(normalizedPos - 0.5) * 0.2;
+            targetAmplitude = Math.min(1, Math.pow(rawVal, 1.15) * envelope * 1.1);
           } else {
-            const bassPulse =
-              Math.pow(0.5 + 0.5 * Math.sin(t * 1.45), 2.2) * Math.exp(-distFromCenter * 2.4);
-            const midWave =
-              (0.5 + 0.5 * Math.sin(t * 2.3 - distFromCenter * 7.5 + (i % 3) * 0.35)) *
-              (1 - distFromCenter * 0.35) *
-              0.68;
-            const highShimmer =
-              (0.5 + 0.5 * Math.cos(t * 4.1 + i * 0.75)) * (0.25 + distFromCenter * 0.55) * 0.48;
-            const microMod = 0.85 + 0.15 * Math.sin(t * 0.7 + i * 0.22);
+            // Realistic fallback rhythmic envelope when CORS restricts external streams
+            const distCenter = Math.abs(normalizedPos - 0.5);
+            const bassPulse = Math.pow(0.5 + 0.5 * Math.sin(t * 1.6), 2.5) * Math.exp(-distCenter * 2.2);
+            const midWave = (0.5 + 0.5 * Math.sin(t * 2.4 - normalizedPos * 8 + (i % 3) * 0.4)) * 0.7;
+            const highShimmer = (0.5 + 0.5 * Math.cos(t * 4.2 + i * 0.6)) * (0.3 + normalizedPos * 0.5) * 0.5;
+            const microMod = 0.88 + 0.12 * Math.sin(t * 0.8 + i * 0.25);
 
-            const envelope = 1 - Math.pow(distFromCenter, 1.85) * 0.42;
             targetAmplitude = Math.min(
               0.96,
-              Math.max(0.06, (bassPulse * 0.65 + midWave * 0.55 + highShimmer * 0.4) * envelope * microMod)
+              Math.max(0.04, (bassPulse * 0.6 + midWave * 0.5 + highShimmer * 0.35) * microMod)
             );
           }
         } else {
@@ -130,12 +123,12 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({ isPlaying }) =
 
         const current = bars[i];
         if (targetAmplitude > current) {
-          bars[i] = current + (targetAmplitude - current) * 0.38;
+          bars[i] = current + (targetAmplitude - current) * 0.42;
         } else {
-          bars[i] = current + (targetAmplitude - current) * 0.14;
+          bars[i] = current + (targetAmplitude - current) * 0.15;
         }
 
-        if (bars[i] < 0.002) {
+        if (bars[i] < 0.003) {
           bars[i] = 0;
         } else {
           allSettledAtRest = false;
@@ -145,11 +138,11 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({ isPlaying }) =
           peaks[i] = bars[i];
           peakVels[i] = 0;
         } else {
-          peakVels[i] += 0.0012;
+          peakVels[i] += 0.0014;
           peaks[i] = Math.max(0, peaks[i] - peakVels[i]);
         }
 
-        if (peaks[i] > 0.004) {
+        if (peaks[i] > 0.005) {
           allSettledAtRest = false;
         } else {
           peaks[i] = 0;
@@ -158,81 +151,53 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({ isPlaying }) =
 
       ctx.clearRect(0, 0, logicalWidth, logicalHeight);
 
-      const isLightMode = !document.documentElement.classList.contains('dark') &&
-        !canvas.closest('.dark');
-
-      const centerY = logicalHeight / 2;
-      const maxHalfHeight = Math.max(12, centerY - 6);
-      const minHalfHeight = 2.4;
-
-      const horizontalPadding = 8;
+      const horizontalPadding = 10;
       const availableWidth = logicalWidth - horizontalPadding * 2;
       const step = availableWidth / BAR_COUNT;
-      const barWidth = Math.max(3, Math.min(6.5, step * 0.62));
+      const barWidth = Math.max(2.5, Math.min(5.5, step * 0.65));
+      const maxHeight = logicalHeight - 8; // leave 8px headroom for peak caps
 
-      // Subtle center horizon line
-      ctx.fillStyle = isLightMode ? 'rgba(148, 163, 184, 0.18)' : 'rgba(148, 163, 184, 0.12)';
-      ctx.fillRect(horizontalPadding, centerY - 0.5, availableWidth, 1);
+      // Create vertical gradient spanning the entire container height (0 to logicalHeight)
+      // Low (0% - 55%): Cyan (#38BDF8 -> #3B82F6)
+      // Mid (55% - 82%): Emerald to Yellow (#10B981 -> #FACC15)
+      // High peaks (82% - 100%): Orange to Red (#F97316 -> #EF4444)
+      const vertGradient = ctx.createLinearGradient(0, logicalHeight, 0, 0);
+      vertGradient.addColorStop(0.0, '#38BDF8');   // Bright Cyan base
+      vertGradient.addColorStop(0.45, '#3B82F6');  // Blue mid-low
+      vertGradient.addColorStop(0.70, '#10B981');  // Emerald mid
+      vertGradient.addColorStop(0.85, '#FACC15');  // Warm Yellow upper-mid
+      vertGradient.addColorStop(0.95, '#F97316');  // Orange peak
+      vertGradient.addColorStop(1.0, '#EF4444');   // Coral Red crests
 
       for (let i = 0; i < BAR_COUNT; i++) {
         const amp = bars[i];
         const peakAmp = peaks[i];
         const x = horizontalPadding + i * step + (step - barWidth) / 2;
 
-        const halfH = minHalfHeight + amp * (maxHalfHeight - minHalfHeight);
-        const totalH = halfH * 2;
-        const y = centerY - halfH;
+        const barHeight = Math.max(3, amp * maxHeight);
+        const y = logicalHeight - barHeight;
 
-        // Bicolor capsule distribution matching AudioCar Radio (#3B82F6 blue & #EF4444 red)
-        const isRedAccent = i % 3 === 1 || amp > 0.68;
-
-        if (amp > 0.015) {
-          ctx.fillStyle = isRedAccent ? '#EF4444' : '#3B82F6';
-          if (amp > 0.5 && !isLightMode) {
-            ctx.shadowColor = isRedAccent ? 'rgba(239, 68, 68, 0.45)' : 'rgba(59, 130, 246, 0.45)';
-            ctx.shadowBlur = 8 * amp;
-          } else {
-            ctx.shadowBlur = 0;
-          }
-          drawCapsule(x, y, barWidth, totalH, barWidth / 2);
+        // Draw vertical bar growing upwards from bottom baseline
+        ctx.fillStyle = vertGradient;
+        if (amp > 0.7) {
+          ctx.shadowColor = 'rgba(249, 115, 22, 0.45)';
+          ctx.shadowBlur = 6 * amp;
         } else {
           ctx.shadowBlur = 0;
-          ctx.fillStyle = isRedAccent
-            ? isLightMode
-              ? 'rgba(239, 68, 68, 0.35)'
-              : 'rgba(239, 68, 68, 0.38)'
-            : isLightMode
-            ? 'rgba(59, 130, 246, 0.35)'
-            : 'rgba(59, 130, 246, 0.42)';
-          drawCapsule(x, centerY - minHalfHeight, barWidth, minHalfHeight * 2, barWidth / 2);
         }
 
-        // Peak-hold caps
-        if (peakAmp > 0.08) {
+        drawRoundedRect(x, y, barWidth, barHeight, 3);
+
+        // Peak-hold floating cap (2px line dropping with gravity)
+        if (peakAmp > 0.05) {
           ctx.shadowBlur = 0;
-          const peakOffset = minHalfHeight + peakAmp * (maxHalfHeight - minHalfHeight) + 2.5;
-          const capHeight = Math.min(2.6, barWidth * 0.65);
+          const peakHeight = Math.max(3, peakAmp * maxHeight);
+          const peakY = logicalHeight - peakHeight - 3.5;
+          const capHeight = 2.2;
           const capAlpha = Math.min(0.95, 0.4 + peakAmp * 0.6);
 
-          ctx.fillStyle = isRedAccent
-            ? `rgba(239, 68, 68, ${capAlpha})`
-            : `rgba(77, 168, 255, ${capAlpha})`;
-
-          drawCapsule(
-            x,
-            Math.max(1, centerY - peakOffset - capHeight),
-            barWidth,
-            capHeight,
-            capHeight / 2
-          );
-
-          drawCapsule(
-            x,
-            Math.min(logicalHeight - capHeight - 1, centerY + peakOffset),
-            barWidth,
-            capHeight,
-            capHeight / 2
-          );
+          ctx.fillStyle = peakAmp > 0.8 ? `rgba(239, 68, 68, ${capAlpha})` : `rgba(56, 189, 248, ${capAlpha})`;
+          drawRoundedRect(x, Math.max(2, peakY), barWidth, capHeight, 1);
         }
       }
 
@@ -277,11 +242,11 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({ isPlaying }) =
   }, [isPlaying]);
 
   return (
-    <div className="w-full h-20 lg:h-28 [@media(max-height:700px)]:h-16 relative flex items-center justify-center">
+    <div className="w-full h-20 lg:h-28 [@media(max-height:700px)]:h-16 relative flex items-end justify-center">
       <canvas
         ref={canvasRef}
         className="w-full h-full block"
-        aria-label="Visualizador de espectro de onda en tiempo real"
+        aria-label="Analizador de espectro vertical clásico tipo Hi-Fi"
       />
     </div>
   );

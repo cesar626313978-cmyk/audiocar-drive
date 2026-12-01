@@ -33,9 +33,9 @@ interface PersistedDriveSession {
 }
 
 export default function App() {
-  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+  const [theme, setTheme] = useState<'dark' | 'light' | 'auto'>(() => {
     const saved = localStorage.getItem(THEME_STORAGE_KEY);
-    return saved === 'light' || saved === 'dark' ? saved : 'dark';
+    return saved === 'light' || saved === 'dark' || saved === 'auto' ? saved : 'dark';
   });
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
   const [token, setToken] = useState<string | null>(null);
@@ -797,12 +797,21 @@ export default function App() {
   };
 
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', theme === 'dark');
+    let isDark = theme === 'dark';
+    if (theme === 'auto') {
+      const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+      isDark = prefersDark;
+    }
+    document.documentElement.classList.toggle('dark', isDark);
     localStorage.setItem(THEME_STORAGE_KEY, theme);
   }, [theme]);
 
   const handleToggleTheme = () => {
-    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+    setTheme((prev) => {
+      if (prev === 'dark') return 'light';
+      if (prev === 'light') return 'auto';
+      return 'dark';
+    });
   };
 
   return (
@@ -870,7 +879,7 @@ export default function App() {
       <main className="flex-1 min-h-0 max-h-[calc(100dvh-56px)] sm:max-h-[calc(100dvh-64px)] p-2.5 sm:p-3 lg:p-5 [@media(max-height:750px)]:p-2.5 grid grid-cols-1 lg:grid-cols-12 [@media(orientation:landscape)_and_(min-width:740px)_and_(min-height:480px)]:grid-cols-12 gap-3 sm:gap-4 lg:gap-5 max-w-[1600px] w-full mx-auto overflow-hidden">
         {/* Left Column: Folder Explorer */}
         <div
-          className={`lg:col-span-5 [@media(orientation:landscape)_and_(min-width:740px)_and_(min-height:480px)]:col-span-5 xl:col-span-5 h-full min-h-0 ${
+          className={`lg:col-span-6 [@media(orientation:landscape)_and_(min-width:740px)_and_(min-height:480px)]:col-span-6 xl:col-span-6 h-full min-h-0 ${
             mobileView === 'library'
               ? 'block'
               : 'hidden lg:block [@media(orientation:landscape)_and_(min-width:740px)_and_(min-height:480px)]:block'
@@ -904,7 +913,7 @@ export default function App() {
 
         {/* Right Column: Unified Player Panel identical to AudioCar Radio */}
         <div
-          className={`lg:col-span-7 [@media(orientation:landscape)_and_(min-width:740px)_and_(min-height:480px)]:col-span-7 xl:col-span-7 h-full min-h-0 ${
+          className={`lg:col-span-6 [@media(orientation:landscape)_and_(min-width:740px)_and_(min-height:480px)]:col-span-6 xl:col-span-6 h-full min-h-0 ${
             mobileView === 'player'
               ? 'block'
               : 'hidden lg:block [@media(orientation:landscape)_and_(min-width:740px)_and_(min-height:480px)]:block'
