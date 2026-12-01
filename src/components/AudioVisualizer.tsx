@@ -5,7 +5,7 @@ interface AudioVisualizerProps {
   isPlaying: boolean;
 }
 
-const BAR_COUNT = 52;
+const BAR_COUNT = 48;
 const FFT_BINS = 128;
 
 export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({ isPlaying }) => {
@@ -17,7 +17,6 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({ isPlaying }) =
   const peakVelocitiesRef = useRef<Float32Array>(new Float32Array(BAR_COUNT));
   const freqBufferRef = useRef<Uint8Array>(new Uint8Array(FFT_BINS));
   const rafIdRef = useRef<number | null>(null);
-  const phaseRef = useRef<number>(0);
 
   useEffect(() => {
     isPlayingRef.current = isPlaying;
@@ -30,14 +29,14 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({ isPlaying }) =
     if (!ctx) return;
 
     let logicalWidth = canvas.clientWidth || 560;
-    let logicalHeight = canvas.clientHeight || 110;
+    let logicalHeight = canvas.clientHeight || 112;
 
     const updateCanvasResolution = () => {
       if (!canvas) return;
       const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
       const rect = canvas.getBoundingClientRect();
-      logicalWidth = Math.max(240, rect.width || 560);
-      logicalHeight = Math.max(48, rect.height || 110);
+      logicalWidth = Math.max(200, rect.width || 560);
+      logicalHeight = Math.max(48, rect.height || 112);
 
       canvas.width = Math.round(logicalWidth * dpr);
       canvas.height = Math.round(logicalHeight * dpr);
@@ -54,12 +53,12 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({ isPlaying }) =
     });
     resizeObserver.observe(canvas);
 
-    const drawRoundedRect = (x: number, y: number, w: number, h: number, radius: number) => {
+    const drawRoundedBar = (x: number, y: number, w: number, h: number, radius: number) => {
       if (h <= 0) return;
       const r = Math.min(radius, w / 2, h / 2);
       ctx.beginPath();
       if (typeof ctx.roundRect === 'function') {
-        ctx.roundRect(x, y, w, h, [r, r, 0, 0]);
+        ctx.roundRect(x, y, w, h, [r, r, r, r]);
       } else {
         ctx.moveTo(x, y + h);
         ctx.lineTo(x, y + r);
@@ -78,132 +77,96 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({ isPlaying }) =
         return;
       }
 
-      const activePlaying = isPlayingRef.current && audioEngine.isAudioPlaying();
+      const isAudible = isPlayingRef.current && audioEngine.isAudioPlaying();
       const bars = barValuesRef.current;
       const peaks = peakValuesRef.current;
       const peakVels = peakVelocitiesRef.current;
       const freqData = freqBufferRef.current;
 
-      const hasRealAudioData = activePlaying && audioEngine.getFrequencyData(freqData);
-      phaseRef.current += 0.052;
-      const t = phaseRef.current;
-
+      const hasRealAudioData = isAudible && audioEngine.getFrequencyData(freqData);
       let allSettledAtRest = true;
 
       for (let i = 0; i < BAR_COUNT; i++) {
-        const normalizedPos = i / (BAR_COUNT - 1); // 0 to 1 across width
-        let targetAmplitude = 0;
-
-        if (activePlaying) {
-          if (hasRealAudioData) {
-            // Map frequency bins across the 52 vertical bars with bass in center/left, treble on right
-            const binIndex = Math.min(
-              FFT_BINS - 1,
-              Math.floor(Math.pow(normalizedPos, 1.2) * 50) + (i % 2)
-            );
-            const rawVal = freqData[binIndex] / 255;
-            const envelope = 1 - Math.abs(normalizedPos - 0.5) * 0.2;
-            targetAmplitude = Math.min(1, Math.pow(rawVal, 1.15) * envelope * 1.1);
-          } else {
-            // Realistic fallback rhythmic envelope when CORS restricts external streams
-            const distCenter = Math.abs(normalizedPos - 0.5);
-            const bassPulse = Math.pow(0.5 + 0.5 * Math.sin(t * 1.6), 2.5) * Math.exp(-distCenter * 2.2);
-            const midWave = (0.5 + 0.5 * Math.sin(t * 2.4 - normalizedPos * 8 + (i % 3) * 0.4)) * 0.7;
-            const highShimmer = (0.5 + 0.5 * Math.cos(t * 4.2 + i * 0.6)) * (0.3 + normalizedPos * 0.5) * 0.5;
-            const microMod = 0.88 + 0.12 * Math.sin(t * 0.8 + i * 0.25);
-
-            targetAmplitude = Math.min(
-              0.96,
-              Math.max(0.04, (bassPulse * 0.6 + midWave * 0.5 + highShimmer * 0.35) * microMod)
-            );
-          }
-        } else {
-          targetAmplitude = 0;
-        }
-
-        const current = bars[i];
-        if (targetAmplitude > current) {
-          bars[i] = current + (targetAmplitude - current) * 0.42;
-        } else {
-          bars[i] = current + (targetAmplitude - current) * 0.15;
-        }
-
-        if (bars[i] < 0.003) {
+        if (!isAudible || !hasRealAudioData) {
+          // Strict lock when paused, downloading, or silent: keep completely still at bottom (2px)
           bars[i] = 0;
-        } else {
-          allSettledAtRest = false;
-        }
-
-        if (bars[i] >= peaks[i]) {
-          peaks[i] = bars[i];
+          peaks[i] = 0;
           peakVels[i] = 0;
         } else {
-          peakVels[i] += 0.0014;
-          peaks[i] = Math.max(0, peaks[i] - peakVels[i]);
-        }
+          const normalizedPos = i / (BAR_COUNT - 1);
+          const binIndex = Math.min(
+            FFT_BINS - 1,
+            Math.floor(Math.pow(normalizedPos, 1.18) * 52) + (i % 2)
+          );
+          const rawVal = freqData[binIndex] / 255;
+          const eqBoost = 1 + normalizedPos * 0.45;
+          const targetAmplitude = Math.min(1, Math.pow(rawVal * eqBoost, 1.12));
 
-        if (peaks[i] > 0.005) {
-          allSettledAtRest = false;
-        } else {
-          peaks[i] = 0;
+          const current = bars[i];
+          if (targetAmplitude > current) {
+            bars[i] = current + (targetAmplitude - current) * 0.44;
+          } else {
+            bars[i] = current + (targetAmplitude - current) * 0.18;
+          }
+
+          if (bars[i] < 0.003) {
+            bars[i] = 0;
+          } else {
+            allSettledAtRest = false;
+          }
+
+          if (bars[i] >= peaks[i]) {
+            peaks[i] = bars[i];
+            peakVels[i] = 0;
+          } else {
+            peakVels[i] += 0.0016;
+            peaks[i] = Math.max(0, peaks[i] - peakVels[i]);
+          }
+
+          if (peaks[i] > 0.005) {
+            allSettledAtRest = false;
+          } else {
+            peaks[i] = 0;
+          }
         }
       }
 
       ctx.clearRect(0, 0, logicalWidth, logicalHeight);
 
-      const horizontalPadding = 10;
+      const horizontalPadding = 6;
       const availableWidth = logicalWidth - horizontalPadding * 2;
       const step = availableWidth / BAR_COUNT;
-      const barWidth = Math.max(2.5, Math.min(5.5, step * 0.65));
-      const maxHeight = logicalHeight - 8; // leave 8px headroom for peak caps
+      const barWidth = Math.max(2.5, Math.min(6, step * 0.66));
+      const maxBarHeight = Math.max(12, logicalHeight - 6);
 
-      // Create vertical gradient spanning the entire container height (0 to logicalHeight)
-      // Low (0% - 55%): Cyan (#38BDF8 -> #3B82F6)
-      // Mid (55% - 82%): Emerald to Yellow (#10B981 -> #FACC15)
-      // High peaks (82% - 100%): Orange to Red (#F97316 -> #EF4444)
-      const vertGradient = ctx.createLinearGradient(0, logicalHeight, 0, 0);
-      vertGradient.addColorStop(0.0, '#38BDF8');   // Bright Cyan base
-      vertGradient.addColorStop(0.45, '#3B82F6');  // Blue mid-low
-      vertGradient.addColorStop(0.70, '#10B981');  // Emerald mid
-      vertGradient.addColorStop(0.85, '#FACC15');  // Warm Yellow upper-mid
-      vertGradient.addColorStop(0.95, '#F97316');  // Orange peak
-      vertGradient.addColorStop(1.0, '#EF4444');   // Coral Red crests
+      // Vertical Blue Gradient (#2563EB at bottom -> #38BDF8 at top)
+      const blueGradient = ctx.createLinearGradient(0, logicalHeight, 0, 0);
+      blueGradient.addColorStop(0.0, '#2563EB');
+      blueGradient.addColorStop(0.55, '#3B82F6');
+      blueGradient.addColorStop(1.0, '#38BDF8');
 
       for (let i = 0; i < BAR_COUNT; i++) {
         const amp = bars[i];
         const peakAmp = peaks[i];
         const x = horizontalPadding + i * step + (step - barWidth) / 2;
 
-        const barHeight = Math.max(3, amp * maxHeight);
+        // Minimum 2px resting baseline height anchored at the bottom
+        const barHeight = !isAudible || amp <= 0.003 ? 2 : Math.max(2, amp * maxBarHeight);
         const y = logicalHeight - barHeight;
 
-        // Draw vertical bar growing upwards from bottom baseline
-        ctx.fillStyle = vertGradient;
-        if (amp > 0.7) {
-          ctx.shadowColor = 'rgba(249, 115, 22, 0.45)';
-          ctx.shadowBlur = 6 * amp;
-        } else {
-          ctx.shadowBlur = 0;
-        }
+        ctx.fillStyle = blueGradient;
+        drawRoundedBar(x, y, barWidth, barHeight, Math.min(3, barWidth / 2));
 
-        drawRoundedRect(x, y, barWidth, barHeight, 3);
-
-        // Peak-hold floating cap (2px line dropping with gravity)
-        if (peakAmp > 0.05) {
-          ctx.shadowBlur = 0;
-          const peakHeight = Math.max(3, peakAmp * maxHeight);
-          const peakY = logicalHeight - peakHeight - 3.5;
-          const capHeight = 2.2;
-          const capAlpha = Math.min(0.95, 0.4 + peakAmp * 0.6);
-
-          ctx.fillStyle = peakAmp > 0.8 ? `rgba(239, 68, 68, ${capAlpha})` : `rgba(56, 189, 248, ${capAlpha})`;
-          drawRoundedRect(x, Math.max(2, peakY), barWidth, capHeight, 1);
+        // White floating peak-hold segment (2px height) falling with gravity when audible
+        if (isAudible && peakAmp > 0.02) {
+          const peakHeight = Math.max(2, peakAmp * maxBarHeight);
+          const peakY = Math.max(1, logicalHeight - peakHeight - 3.5);
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
+          drawRoundedBar(x, peakY, barWidth, 2, 1);
         }
       }
 
-      ctx.shadowBlur = 0;
-
-      if (!activePlaying && allSettledAtRest) {
+      if (!isAudible && allSettledAtRest) {
         rafIdRef.current = null;
         return;
       }
@@ -242,11 +205,11 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({ isPlaying }) =
   }, [isPlaying]);
 
   return (
-    <div className="w-full h-20 lg:h-28 [@media(max-height:700px)]:h-16 relative flex items-end justify-center">
+    <div className="w-full h-16 lg:h-28 [@media(orientation:landscape)_and_(min-width:740px)_and_(min-height:480px)]:h-24 relative flex items-end justify-center">
       <canvas
         ref={canvasRef}
         className="w-full h-full block"
-        aria-label="Analizador de espectro vertical clásico tipo Hi-Fi"
+        aria-label="Analizador de espectro vertical de 48 barras"
       />
     </div>
   );

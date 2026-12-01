@@ -82,7 +82,14 @@ export class AudioEngine {
    * Returns true if real non-zero frequency energy is present, or false if unavailable/silent/CORS-restricted.
    */
   public getFrequencyData(targetBuffer: Uint8Array): boolean {
-    if (!this.analyser || !this.audioCtx || this.audioCtx.state !== 'running' || this.audio.paused) {
+    if (
+      !this.analyser ||
+      !this.audioCtx ||
+      this.audioCtx.state !== 'running' ||
+      this.audio.paused ||
+      this.audio.readyState < 3 ||
+      this.audio.currentTime <= 0
+    ) {
       return false;
     }
     try {
@@ -99,7 +106,7 @@ export class AudioEngine {
   }
 
   public isAudioPlaying(): boolean {
-    return !this.audio.paused && this.audio.readyState >= 2 && this.audio.currentTime > 0;
+    return !this.audio.paused && this.audio.readyState >= 3 && this.audio.currentTime > 0;
   }
 
   public hasLoadedSourceFor(trackId: string): boolean {

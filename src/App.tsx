@@ -828,8 +828,6 @@ export default function App() {
         theme={theme}
         userEmail={userEmail}
         userPicture={userPicture}
-        mobileView={mobileView}
-        onToggleMobileView={() => setMobileView((prev) => (prev === 'player' ? 'library' : 'player'))}
         onToggleTheme={handleToggleTheme}
         onOpenSettings={() => setIsSettingsOpen(true)}
         onOpenLogin={() => {
@@ -875,16 +873,12 @@ export default function App() {
         </div>
       )}
 
-      {/* Main Responsive Twin-Cabin Grid Layout identical to AudioCar Radio */}
-      <main className="flex-1 min-h-0 max-h-[calc(100dvh-56px)] sm:max-h-[calc(100dvh-64px)] p-2.5 sm:p-3 lg:p-5 [@media(max-height:750px)]:p-2.5 grid grid-cols-1 lg:grid-cols-12 [@media(orientation:landscape)_and_(min-width:740px)_and_(min-height:480px)]:grid-cols-12 gap-3 sm:gap-4 lg:gap-5 max-w-[1600px] w-full mx-auto overflow-hidden">
-        {/* Left Column: Folder Explorer */}
-        <div
-          className={`lg:col-span-6 [@media(orientation:landscape)_and_(min-width:740px)_and_(min-height:480px)]:col-span-6 xl:col-span-6 h-full min-h-0 ${
-            mobileView === 'library'
-              ? 'block'
-              : 'hidden lg:block [@media(orientation:landscape)_and_(min-width:740px)_and_(min-height:480px)]:block'
-          }`}
-        >
+      {/* Main Responsive Layout:
+          - Mobile / Portrait (< 1024px): Stacked vertical flex (Player on top order-1 ~44% height, scrollable FolderExplorer below order-2 flex-1)
+          - Desktop / Tesla (>= 1024px) & Landscape Tablet (>= 740x480): 2-column panoramic grid (FolderExplorer left col-span-6, Player right col-span-6) */}
+      <main className="flex-1 min-h-0 max-h-[calc(100dvh-52px)] sm:max-h-[calc(100dvh-64px)] p-2 sm:p-3 lg:p-5 flex flex-col lg:grid lg:grid-cols-12 [@media(orientation:landscape)_and_(min-width:740px)_and_(min-height:480px)]:grid [@media(orientation:landscape)_and_(min-width:740px)_and_(min-height:480px)]:grid-cols-12 gap-2.5 sm:gap-4 lg:gap-5 max-w-[1600px] w-full mx-auto overflow-hidden">
+        {/* Folder Explorer: order-2 (bottom scrollable flex-1) on phone portrait, order-1 (left column) on panoramic 2-column */}
+        <div className="order-2 lg:order-1 [@media(orientation:landscape)_and_(min-width:740px)_and_(min-height:480px)]:order-1 flex-1 min-h-0 overflow-hidden lg:col-span-6 [@media(orientation:landscape)_and_(min-width:740px)_and_(min-height:480px)]:col-span-6 xl:col-span-6 lg:h-full [@media(orientation:landscape)_and_(min-width:740px)_and_(min-height:480px)]:h-full">
           <FolderExplorer
             library={library}
             currentTrack={playbackState.currentTrack}
@@ -897,28 +891,14 @@ export default function App() {
             }}
             onSelectTrack={(track, list, enableShuffle) => {
               handleSelectTrack(track, list, enableShuffle);
-              const isPanoramic =
-                window.matchMedia(
-                  '(min-width: 1024px), ((orientation: landscape) and (min-width: 740px) and (min-height: 480px))'
-                ).matches;
-              if (!isPanoramic) {
-                setMobileView('player');
-              }
             }}
             onDownloadTrack={handleDownloadTrack}
             downloadedTrackIds={downloadedTrackIds}
-            onSwitchToPlayer={() => setMobileView('player')}
           />
         </div>
 
-        {/* Right Column: Unified Player Panel identical to AudioCar Radio */}
-        <div
-          className={`lg:col-span-6 [@media(orientation:landscape)_and_(min-width:740px)_and_(min-height:480px)]:col-span-6 xl:col-span-6 h-full min-h-0 ${
-            mobileView === 'player'
-              ? 'block'
-              : 'hidden lg:block [@media(orientation:landscape)_and_(min-width:740px)_and_(min-height:480px)]:block'
-          }`}
-        >
+        {/* Unified Player Panel: order-1 (top compact ~44% height) on phone portrait, order-2 (right column) on panoramic 2-column */}
+        <div className="order-1 lg:order-2 [@media(orientation:landscape)_and_(min-width:740px)_and_(min-height:480px)]:order-2 shrink-0 lg:col-span-6 [@media(orientation:landscape)_and_(min-width:740px)_and_(min-height:480px)]:col-span-6 xl:col-span-6 lg:h-full lg:min-h-0 [@media(orientation:landscape)_and_(min-width:740px)_and_(min-height:480px)]:h-full [@media(orientation:landscape)_and_(min-width:740px)_and_(min-height:480px)]:min-h-0">
           <PlayerPanel
             currentTrack={playbackState.currentTrack}
             isPlaying={playbackState.isPlaying}
@@ -947,7 +927,6 @@ export default function App() {
             onToggleShuffle={() => setPlaybackState((prev) => ({ ...prev, shuffle: !prev.shuffle }))}
             onTeslaVolumeDown={handleTeslaVolumeDown}
             onTeslaVolumeUp={handleTeslaVolumeUp}
-            onOpenFolders={() => setMobileView('library')}
           />
         </div>
       </main>

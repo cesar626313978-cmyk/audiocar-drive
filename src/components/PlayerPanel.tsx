@@ -83,12 +83,12 @@ export const PlayerPanel: React.FC<PlayerPanelProps> = ({
   const volumePercent = Math.round((volume || 0) * 100);
 
   return (
-    <div className="flex flex-col justify-between h-full bg-white dark:bg-[#1C1E22] rounded-2xl border border-[#E2E8F0] dark:border-[#2A2D34] p-3 sm:p-4 lg:p-6 [@media(max-height:750px)]:p-3 shadow-sm dark:shadow-none relative overflow-hidden transition-colors">
-      {/* 1. ZONA SUPERIOR DERECHA: Carátula cuadrada redondeada a la izquierda + Metadatos, Título grande y Carpeta/Artista */}
+    <div className="flex flex-col justify-between h-full bg-white dark:bg-[#1C1E22] rounded-2xl border border-[#E2E8F0] dark:border-[#2A2D34] p-3 sm:p-4 lg:p-6 shadow-sm dark:shadow-none relative overflow-hidden transition-colors gap-2 sm:gap-3 lg:gap-4">
+      {/* 1. ZONA SUPERIOR: Carátula 48x48px en móvil (96x96px en escritorio) + Metadatos, Título y Carpeta/Artista */}
       <div className="w-full flex items-center justify-between gap-2.5 sm:gap-4">
-        <div className="flex items-center gap-3 sm:gap-5 min-w-0 flex-1">
-          {/* Rounded Square Artwork */}
-          <div className="relative w-14 h-14 sm:w-20 sm:h-20 lg:w-24 lg:h-24 rounded-xl sm:rounded-2xl overflow-hidden bg-[#16181C] border border-[#E2E8F0] dark:border-[#2A2D34] shadow-md shrink-0 flex items-center justify-center">
+        <div className="flex items-center gap-2.5 sm:gap-5 min-w-0 flex-1">
+          {/* 48x48px (w-12 h-12) on phone, 80x80px on sm, 96x96px on lg */}
+          <div className="relative w-12 h-12 sm:w-20 sm:h-20 lg:w-24 lg:h-24 rounded-xl sm:rounded-2xl overflow-hidden bg-[#16181C] border border-[#E2E8F0] dark:border-[#2A2D34] shadow-md shrink-0 flex items-center justify-center">
             <img
               src="https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=400&h=400&fit=crop"
               alt="Carátula"
@@ -97,14 +97,14 @@ export const PlayerPanel: React.FC<PlayerPanelProps> = ({
                 isPlaying ? 'scale-105' : 'scale-100'
               }`}
             />
-            <div className="absolute bottom-1 right-1 sm:bottom-1.5 sm:right-1.5 w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-[#3B82F6]/90 backdrop-blur-xs flex items-center justify-center text-white shadow-sm">
-              <Disc className={`w-3 h-3 sm:w-3.5 sm:h-3.5 ${isPlaying ? 'animate-spin-slow' : ''}`} />
+            <div className="absolute bottom-1 right-1 sm:bottom-1.5 sm:right-1.5 w-4 h-4 sm:w-6 sm:h-6 rounded-full bg-[#3B82F6]/90 backdrop-blur-xs flex items-center justify-center text-white shadow-sm">
+              <Disc className={`w-2.5 h-2.5 sm:w-3.5 sm:h-3.5 ${isPlaying ? 'animate-spin-slow' : ''}`} />
             </div>
           </div>
 
-          {/* Left-Aligned Metadata + Large Bold Track Title + Folder/Artist */}
+          {/* Left-Aligned Metadata + Track Title + Folder/Artist */}
           <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 mb-1">
+            <div className="hidden sm:flex flex-wrap items-center gap-1.5 sm:gap-2 mb-1">
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold uppercase tracking-wider bg-[#DCFCE7] text-[#15803D] border border-[#86EFAC] dark:bg-emerald-500/15 dark:text-emerald-400 dark:border-emerald-500/30">
                 <span className="w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-[#16A34A] dark:bg-emerald-400 animate-pulse"></span>
                 TESLA STREAM
@@ -129,23 +129,23 @@ export const PlayerPanel: React.FC<PlayerPanelProps> = ({
               )}
             </div>
 
-            <h2 className="text-base sm:text-xl lg:text-2xl font-bold text-[#0F172A] dark:text-[#F8FAFC] truncate leading-tight">
+            <h2 className="text-sm sm:text-xl lg:text-2xl font-bold text-[#0F172A] dark:text-[#F8FAFC] truncate leading-tight">
               {currentTrack?.name || 'Selecciona una pista'}
             </h2>
-            <p className="text-xs sm:text-sm font-medium text-[#475569] dark:text-[#94A3B8] truncate mt-0.5">
+            <p className="text-[11px] sm:text-sm font-medium text-[#475569] dark:text-[#94A3B8] truncate mt-0.5">
               {currentTrack?.album || currentTrack?.artist || 'mimusica · Google Drive'}
             </p>
           </div>
         </div>
       </div>
 
-      {/* 2. ZONA CENTRAL DERECHA: Visualizador Bicolor + Encabezado Espectro/EQ + Barra de Progreso Interactiva */}
-      <div className="w-full my-auto py-1 sm:py-1.5 lg:py-3 space-y-2 sm:space-y-2.5 lg:space-y-3.5 relative">
+      {/* 2. ZONA CENTRAL: Espectro de Onda Vertical (h-16 en móvil, h-28 en escritorio) + Barra de Progreso */}
+      <div className="w-full my-auto space-y-1.5 sm:space-y-2.5 lg:space-y-3.5 relative">
         {/* Spectrum Box */}
-        <div className="w-full bg-[#F8FAFC] dark:bg-[#16181C] border border-[#E2E8F0] dark:border-[#2A2D34] rounded-xl sm:rounded-2xl p-2.5 sm:p-3 lg:p-4">
-          <div className="flex items-center justify-between text-[11px] sm:text-xs mb-1.5 sm:mb-2 gap-2">
+        <div className="w-full bg-[#F8FAFC] dark:bg-[#16181C] border border-[#E2E8F0] dark:border-[#2A2D34] rounded-xl sm:rounded-2xl p-2 sm:p-3 lg:p-4">
+          <div className="flex items-center justify-between text-[10px] sm:text-xs mb-1 sm:mb-2 gap-2">
             <span className="font-semibold text-[#475569] dark:text-[#94A3B8] uppercase tracking-wider truncate">
-              Espectro de Onda
+              Espectro de Onda en Tiempo Real
             </span>
             <span className="font-mono font-semibold text-[#3B82F6] dark:text-[#4DA8FF] shrink-0">
               EQ: {formatEqVal(eqBands.bass)}/{formatEqVal(eqBands.mid)}/{formatEqVal(eqBands.treble)} dB
@@ -156,8 +156,8 @@ export const PlayerPanel: React.FC<PlayerPanelProps> = ({
         </div>
 
         {/* Interactive Progress Bar directly below visualizer */}
-        <div className="w-full flex items-center gap-3 px-1">
-          <span className="text-xs font-mono font-semibold text-[#475569] dark:text-[#94A3B8] w-11 text-left shrink-0">
+        <div className="w-full flex items-center gap-2 sm:gap-3 px-0.5 sm:px-1">
+          <span className="text-[11px] sm:text-xs font-mono font-semibold text-[#475569] dark:text-[#94A3B8] w-9 sm:w-11 text-left shrink-0">
             {formatTime(currentTime)}
           </span>
 
@@ -168,12 +168,12 @@ export const PlayerPanel: React.FC<PlayerPanelProps> = ({
               max={duration || 100}
               value={Math.min(currentTime, duration || 100)}
               onChange={(e) => onSeek(Number(e.target.value))}
-              className="w-full h-2 bg-[#E2E8F0] dark:bg-[#16181C] rounded-lg appearance-none cursor-pointer accent-[#3B82F6]"
+              className="w-full h-1.5 sm:h-2 bg-[#E2E8F0] dark:bg-[#16181C] rounded-lg appearance-none cursor-pointer accent-[#3B82F6]"
               aria-label="Progreso de la pista"
             />
           </div>
 
-          <span className="text-xs font-mono font-semibold text-[#475569] dark:text-[#94A3B8] w-12 text-right shrink-0">
+          <span className="text-[11px] sm:text-xs font-mono font-semibold text-[#475569] dark:text-[#94A3B8] w-10 sm:w-12 text-right shrink-0">
             -{formatTime(remainingTime)}
           </span>
         </div>
@@ -182,11 +182,11 @@ export const PlayerPanel: React.FC<PlayerPanelProps> = ({
         {showResumeOverlay && currentTrack && (
           <div
             onClick={onResumeNow}
-            className="absolute inset-0 z-30 flex items-center justify-center p-4 bg-white/95 dark:bg-[#1C1E22]/95 backdrop-blur-md rounded-2xl cursor-pointer animate-fade-in"
+            className="absolute inset-0 z-30 flex items-center justify-center p-3 sm:p-4 bg-white/95 dark:bg-[#1C1E22]/95 backdrop-blur-md rounded-2xl cursor-pointer animate-fade-in"
           >
-            <div className="w-full max-w-md bg-white dark:bg-[#16181C] border-2 border-[#93C5FD] dark:border-[#3B82F6] rounded-2xl p-5 shadow-2xl flex flex-col items-center text-center gap-4">
-              <div className="flex items-center gap-3.5 w-full text-left">
-                <div className="relative w-14 h-14 rounded-xl overflow-hidden bg-[#1C1E22] border border-[#E2E8F0] dark:border-[#2A2D34] shrink-0">
+            <div className="w-full max-w-md bg-white dark:bg-[#16181C] border-2 border-[#93C5FD] dark:border-[#3B82F6] rounded-2xl p-4 sm:p-5 shadow-2xl flex flex-col items-center text-center gap-3 sm:gap-4">
+              <div className="flex items-center gap-3 w-full text-left">
+                <div className="relative w-12 h-12 sm:w-14 sm:h-14 rounded-xl overflow-hidden bg-[#1C1E22] border border-[#E2E8F0] dark:border-[#2A2D34] shrink-0">
                   <img
                     src="https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=200&h=200&fit=crop"
                     alt="Carátula"
@@ -195,11 +195,11 @@ export const PlayerPanel: React.FC<PlayerPanelProps> = ({
                   />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#DBEAFE] text-[#1D4ED8] dark:bg-[#3B82F6]/20 dark:text-[#4DA8FF] mb-1">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold bg-[#DBEAFE] text-[#1D4ED8] dark:bg-[#3B82F6]/20 dark:text-[#4DA8FF] mb-0.5">
                     <Clock className="w-3 h-3" />
                     Sesión guardada · {formatTime(resumeTime)}
                   </span>
-                  <h3 className="text-base font-bold text-[#0F172A] dark:text-[#F8FAFC] truncate">
+                  <h3 className="text-sm sm:text-base font-bold text-[#0F172A] dark:text-[#F8FAFC] truncate">
                     {currentTrack.name}
                   </h3>
                   <p className="text-xs font-medium text-[#475569] dark:text-[#94A3B8] truncate">
@@ -213,27 +213,24 @@ export const PlayerPanel: React.FC<PlayerPanelProps> = ({
                   e.stopPropagation();
                   if (onResumeNow) onResumeNow();
                 }}
-                className="w-full min-h-[52px] py-3 px-6 rounded-xl bg-[#3B82F6] hover:bg-blue-500 active:scale-[0.98] text-white font-bold text-base shadow-lg shadow-[#3B82F6]/30 flex items-center justify-center gap-2.5 transition-all"
+                className="w-full min-h-[44px] sm:min-h-[52px] py-2.5 sm:py-3 px-5 rounded-xl bg-[#3B82F6] hover:bg-blue-500 active:scale-[0.98] text-white font-bold text-sm sm:text-base shadow-lg shadow-[#3B82F6]/30 flex items-center justify-center gap-2 transition-all"
               >
-                <Play className="w-5 h-5 fill-current" />
+                <Play className="w-4 h-4 sm:w-5 sm:h-5 fill-current" />
                 <span>Reanudar ahora ({formatTime(resumeTime)})</span>
               </button>
-              <p className="text-[11px] font-medium text-[#475569] dark:text-[#94A3B8]">
-                O toca en cualquier punto libre de la pantalla para continuar
-              </p>
             </div>
           </div>
         )}
       </div>
 
-      {/* 3. ZONA INFERIOR DERECHA: Botonera Principal Centrada (72x72px Play/Pausa) + Deslizador Horizontal Ancho de Volumen */}
-      <div className="w-full space-y-2.5 lg:space-y-4 [@media(max-height:750px)]:space-y-2.5">
+      {/* 3. ZONA INFERIOR: Botonera Principal Centrada [Aleatorio] [Anterior] [Play/Pausa] [Siguiente] [Repetir] + Volumen */}
+      <div className="w-full space-y-2 lg:space-y-4">
         {/* Centered Transport Controls Row */}
-        <div className="w-full flex items-center justify-center gap-3 sm:gap-5">
-          {/* [Aleatorio] Discreet Left */}
+        <div className="w-full flex items-center justify-center gap-2.5 sm:gap-5">
+          {/* [Aleatorio] */}
           <button
             onClick={onToggleShuffle}
-            className={`w-11 h-11 rounded-xl border flex items-center justify-center transition-all active:scale-95 ${
+            className={`w-9 h-9 sm:w-11 sm:h-11 rounded-xl border flex items-center justify-center transition-all active:scale-95 ${
               shuffle
                 ? 'bg-[#EFF6FF] border-[#93C5FD] text-[#1D4ED8] dark:bg-[#3B82F6]/20 dark:border-[#4DA8FF]/60 dark:text-[#4DA8FF]'
                 : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#475569] hover:text-[#0F172A] hover:border-[#93C5FD] dark:bg-[#16181C] dark:border-[#2A2D34] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'
@@ -246,34 +243,38 @@ export const PlayerPanel: React.FC<PlayerPanelProps> = ({
           {/* [Anterior] */}
           <button
             onClick={onPrev}
-            className="w-12 h-12 lg:w-14 lg:h-14 [@media(max-height:750px)]:w-12 [@media(max-height:750px)]:h-12 rounded-2xl bg-[#F8FAFC] hover:bg-[#EFF6FF] border border-[#E2E8F0] hover:border-[#93C5FD] text-[#0F172A] dark:bg-[#16181C] dark:hover:bg-[#22252B] dark:border-[#2A2D34] dark:text-[#F8FAFC] flex items-center justify-center transition-all active:scale-95"
+            className="w-10 h-10 sm:w-12 sm:h-12 lg:w-14 lg:h-14 rounded-xl sm:rounded-2xl bg-[#F8FAFC] hover:bg-[#EFF6FF] border border-[#E2E8F0] hover:border-[#93C5FD] text-[#0F172A] dark:bg-[#16181C] dark:hover:bg-[#22252B] dark:border-[#2A2D34] dark:text-[#F8FAFC] flex items-center justify-center transition-all active:scale-95"
             title="Anterior"
           >
-            <SkipBack className="w-6 h-6" />
+            <SkipBack className="w-5 h-5 sm:w-6 sm:h-6" />
           </button>
 
-          {/* [Play / Pausa] 72x72px Rounded Square Blue Button */}
+          {/* [Play / Pausa] */}
           <button
             onClick={onTogglePlay}
-            className="w-[62px] h-[62px] lg:w-[72px] lg:h-[72px] [@media(max-height:750px)]:w-[60px] [@media(max-height:750px)]:h-[60px] rounded-2xl bg-[#3B82F6] hover:bg-blue-500 text-white shadow-lg shadow-[#3B82F6]/30 flex items-center justify-center transition-all active:scale-95"
+            className="w-12 h-12 sm:w-[62px] sm:h-[62px] lg:w-[72px] lg:h-[72px] rounded-xl sm:rounded-2xl bg-[#3B82F6] hover:bg-blue-500 text-white shadow-lg shadow-[#3B82F6]/30 flex items-center justify-center transition-all active:scale-95"
             title={isPlaying ? 'Pausar' : 'Reproducir'}
           >
-            {isPlaying ? <Pause className="w-8 h-8" /> : <Play className="w-8 h-8 ml-0.5 fill-current" />}
+            {isPlaying ? (
+              <Pause className="w-6 h-6 sm:w-8 sm:h-8" />
+            ) : (
+              <Play className="w-6 h-6 sm:w-8 sm:h-8 ml-0.5 fill-current" />
+            )}
           </button>
 
           {/* [Siguiente] */}
           <button
             onClick={onNext}
-            className="w-12 h-12 lg:w-14 lg:h-14 [@media(max-height:750px)]:w-12 [@media(max-height:750px)]:h-12 rounded-2xl bg-[#F8FAFC] hover:bg-[#EFF6FF] border border-[#E2E8F0] hover:border-[#93C5FD] text-[#0F172A] dark:bg-[#16181C] dark:hover:bg-[#22252B] dark:border-[#2A2D34] dark:text-[#F8FAFC] flex items-center justify-center transition-all active:scale-95"
+            className="w-10 h-10 sm:w-12 sm:h-12 lg:w-14 lg:h-14 rounded-xl sm:rounded-2xl bg-[#F8FAFC] hover:bg-[#EFF6FF] border border-[#E2E8F0] hover:border-[#93C5FD] text-[#0F172A] dark:bg-[#16181C] dark:hover:bg-[#22252B] dark:border-[#2A2D34] dark:text-[#F8FAFC] flex items-center justify-center transition-all active:scale-95"
             title="Siguiente"
           >
-            <SkipForward className="w-6 h-6" />
+            <SkipForward className="w-5 h-5 sm:w-6 sm:h-6" />
           </button>
 
-          {/* [Repetir] Discreet Right */}
+          {/* [Repetir] */}
           <button
             onClick={onToggleRepeat}
-            className={`w-11 h-11 rounded-xl border relative flex items-center justify-center transition-all active:scale-95 ${
+            className={`w-9 h-9 sm:w-11 sm:h-11 rounded-xl border relative flex items-center justify-center transition-all active:scale-95 ${
               repeatMode !== 'off'
                 ? 'bg-[#EFF6FF] border-[#93C5FD] text-[#1D4ED8] dark:bg-[#3B82F6]/20 dark:border-[#4DA8FF]/60 dark:text-[#4DA8FF]'
                 : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#475569] hover:text-[#0F172A] hover:border-[#93C5FD] dark:bg-[#16181C] dark:border-[#2A2D34] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC]'
@@ -289,8 +290,8 @@ export const PlayerPanel: React.FC<PlayerPanelProps> = ({
           </button>
         </div>
 
-        {/* Bottom Wide Horizontal Volume Bar with Speaker Icon (left) & Percentage % (right) */}
-        <div className="w-full flex items-center gap-3 bg-[#F8FAFC] dark:bg-[#16181C] border border-[#E2E8F0] dark:border-[#2A2D34] rounded-xl px-4 py-2.5">
+        {/* Bottom Wide Horizontal Volume Bar (shown on sm+ / Tesla / Tablet so phone top player stays at ~44% height) */}
+        <div className="hidden sm:flex w-full items-center gap-3 bg-[#F8FAFC] dark:bg-[#16181C] border border-[#E2E8F0] dark:border-[#2A2D34] rounded-xl px-4 py-2.5">
           <button
             onClick={() => onVolumeChange(volume > 0 ? 0 : 0.8)}
             className="text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC] transition-colors shrink-0"
