@@ -78,7 +78,7 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({ isPlaying }) =
         return;
       }
 
-      const activePlaying = isPlayingRef.current || audioEngine.isAudioPlaying();
+      const activePlaying = isPlayingRef.current && audioEngine.isAudioPlaying();
       const bars = barValuesRef.current;
       const peaks = peakValuesRef.current;
       const peakVels = peakVelocitiesRef.current;

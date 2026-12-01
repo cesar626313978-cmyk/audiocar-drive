@@ -99,7 +99,7 @@ export class AudioEngine {
   }
 
   public isAudioPlaying(): boolean {
-    return !this.audio.paused && this.audio.readyState >= 2;
+    return !this.audio.paused && this.audio.readyState >= 2 && this.audio.currentTime > 0;
   }
 
   public hasLoadedSourceFor(trackId: string): boolean {
