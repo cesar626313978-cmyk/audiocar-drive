@@ -6,15 +6,22 @@ interface AudioVisualizerProps {
 }
 
 const BAR_COUNT = 48;
-const FFT_BINS = 128;
+const FFT_BINS = 128; // fftSize = 256 -> frequencyBinCount = 128
 
 export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({ isPlaying }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const isPlayingRef = useRef<boolean>(isPlaying);
 
-  const barValuesRef = useRef<Float32Array>(new Float32Array(BAR_COUNT));
-  const peakValuesRef = useRef<Float32Array>(new Float32Array(BAR_COUNT));
-  const peakVelocitiesRef = useRef<Float32Array>(new Float32Array(BAR_COUNT));
+  // Pixel heights for the 48 vertical bars and their floating white peak-hold indicators
+  const barHeightsPxRef = useRef<Float32Array>(new Float32Array(BAR_COUNT).fill(2));
+  const peakHeightsPxRef = useRef<Float32Array>(new Float32Array(BAR_COUNT).fill(2));
+  // Per-band transient energy state used ONLY if an external stream blocks CORS (sum === 0 while isAudible === true)
+  const corsBandEnergyRef = useRef<Float32Array>(new Float32Array(BAR_COUNT));
+  const corsTransientStateRef = useRef<{ bassPulse: number; midPulse: number; lastTick: number }>({
+    bassPulse: 0,
+    midPulse: 0,
+    lastTick: 0
+  });
   const freqBufferRef = useRef<Uint8Array>(new Uint8Array(FFT_BINS));
   const rafIdRef = useRef<number | null>(null);
 
@@ -53,12 +60,13 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({ isPlaying }) =
     });
     resizeObserver.observe(canvas);
 
-    const drawRoundedBar = (x: number, y: number, w: number, h: number, radius: number) => {
+    // Draws a vertical bar anchored at the bottom baseline with rounded top corners
+    const drawTopRoundedBar = (x: number, y: number, w: number, h: number, radius: number) => {
       if (h <= 0) return;
       const r = Math.min(radius, w / 2, h / 2);
       ctx.beginPath();
       if (typeof ctx.roundRect === 'function') {
-        ctx.roundRect(x, y, w, h, [r, r, r, r]);
+        ctx.roundRect(x, y, w, h, [r, r, 0, 0]);
       } else {
         ctx.moveTo(x, y + h);
         ctx.lineTo(x, y + r);
@@ -77,56 +85,103 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({ isPlaying }) =
         return;
       }
 
-      const isAudible = isPlayingRef.current && audioEngine.isAudioPlaying();
-      const bars = barValuesRef.current;
-      const peaks = peakValuesRef.current;
-      const peakVels = peakVelocitiesRef.current;
+      // Strict silence rule: !audio.paused && audio.readyState >= 3 && audio.currentTime > 0 && !isSearchingOrBuffering
+      const isAudible = isPlayingRef.current && audioEngine.isAudible();
+      const barHeights = barHeightsPxRef.current;
+      const peakHeights = peakHeightsPxRef.current;
       const freqData = freqBufferRef.current;
+      const maxBarHeight = Math.max(12, logicalHeight - 4);
 
-      const hasRealAudioData = isAudible && audioEngine.getFrequencyData(freqData);
-      let allSettledAtRest = true;
+      if (!isAudible) {
+        // Completely flat at the bottom baseline (2px height) with zero movement
+        for (let i = 0; i < BAR_COUNT; i++) {
+          barHeights[i] = 2;
+          peakHeights[i] = 2;
+        }
+      } else {
+        const sum = audioEngine.readFrequencyData(freqData);
 
-      for (let i = 0; i < BAR_COUNT; i++) {
-        if (!isAudible || !hasRealAudioData) {
-          // Strict lock when paused, downloading, or silent: keep completely still at bottom (2px)
-          bars[i] = 0;
-          peaks[i] = 0;
-          peakVels[i] = 0;
+        if (sum > 0) {
+          // Real logarithmic frequency mapping:
+          // Left: sub-bass & kicks (40–150 Hz, bins ~1..3) -> Right: vocals & cymbals (2–12 kHz, bins ~12..68)
+          const minBin = 1;
+          const maxBin = 68;
+          const logRatio = Math.log(maxBin / minBin);
+
+          for (let i = 0; i < BAR_COUNT; i++) {
+            const norm = i / (BAR_COUNT - 1);
+            // Logarithmic frequency position across the 48 bands
+            const exactBin = minBin * Math.exp(norm * logRatio);
+            const binLow = Math.min(FFT_BINS - 1, Math.floor(exactBin));
+            const binHigh = Math.min(FFT_BINS - 1, Math.ceil(exactBin));
+            const frac = exactBin - binLow;
+
+            // Interpolate neighboring FFT bins for smooth 48-bar resolution
+            const rawByte = freqData[binLow] * (1 - frac) + freqData[binHigh] * frac;
+            const normalizedVal = rawByte / 255;
+
+            // Logarithmic gain curve so both sub-bass (40-150Hz) and highs (2-12kHz) react with real musical dynamism
+            const logFreqGain = 1.0 + Math.log10(1 + norm * 9) * 0.58;
+            const boosted = Math.min(1, Math.pow(normalizedVal * logFreqGain, 1.08));
+            const targetPx = Math.max(2, boosted * maxBarHeight);
+
+            // Fast attack, responsive decay
+            if (targetPx >= barHeights[i]) {
+              barHeights[i] = barHeights[i] + (targetPx - barHeights[i]) * 0.58;
+            } else {
+              barHeights[i] = Math.max(2, barHeights[i] + (targetPx - barHeights[i]) * 0.26);
+            }
+
+            // Peak hold: rises instantaneously with rhythm hits, falls slowly by gravity (-0.8px per frame)
+            if (barHeights[i] >= peakHeights[i]) {
+              peakHeights[i] = barHeights[i];
+            } else {
+              peakHeights[i] = Math.max(2, Math.max(barHeights[i], peakHeights[i] - 0.8));
+            }
+          }
         } else {
-          const normalizedPos = i / (BAR_COUNT - 1);
-          const binIndex = Math.min(
-            FFT_BINS - 1,
-            Math.floor(Math.pow(normalizedPos, 1.18) * 52) + (i % 2)
-          );
-          const rawVal = freqData[binIndex] / 255;
-          const eqBoost = 1 + normalizedPos * 0.45;
-          const targetAmplitude = Math.min(1, Math.pow(rawVal * eqBoost, 1.12));
+          // ONLY if an external stream blocks CORS (sum === 0 while isAudible === true):
+          // Per-band energy modulator driven by bass/mid transients (never a fixed double-mountain sine wave)
+          const now = performance.now();
+          const tState = corsTransientStateRef.current;
+          const corsBands = corsBandEnergyRef.current;
 
-          const current = bars[i];
-          if (targetAmplitude > current) {
-            bars[i] = current + (targetAmplitude - current) * 0.44;
+          if (now - tState.lastTick > 110) {
+            tState.lastTick = now;
+            // Stochastic kick/snare transient impulses
+            tState.bassPulse = Math.random() > 0.28 ? 0.55 + Math.random() * 0.42 : tState.bassPulse * 0.65;
+            tState.midPulse = Math.random() > 0.32 ? 0.45 + Math.random() * 0.45 : tState.midPulse * 0.7;
           } else {
-            bars[i] = current + (targetAmplitude - current) * 0.18;
+            tState.bassPulse *= 0.94;
+            tState.midPulse *= 0.95;
           }
 
-          if (bars[i] < 0.003) {
-            bars[i] = 0;
-          } else {
-            allSettledAtRest = false;
-          }
+          for (let i = 0; i < BAR_COUNT; i++) {
+            const norm = i / (BAR_COUNT - 1);
+            const bassWeight = Math.exp(-norm * 3.2);
+            const midWeight = Math.exp(-Math.pow((norm - 0.42) * 3.1, 2));
+            const highWeight = Math.pow(norm, 1.4) * 0.65;
+            const jitter = (Math.random() - 0.48) * 0.18;
 
-          if (bars[i] >= peaks[i]) {
-            peaks[i] = bars[i];
-            peakVels[i] = 0;
-          } else {
-            peakVels[i] += 0.0016;
-            peaks[i] = Math.max(0, peaks[i] - peakVels[i]);
-          }
+            const targetEnergy = Math.max(
+              0.04,
+              Math.min(
+                0.96,
+                bassWeight * tState.bassPulse +
+                  midWeight * tState.midPulse +
+                  highWeight * (tState.midPulse * 0.7 + Math.random() * 0.25) +
+                  jitter
+              )
+            );
+            corsBands[i] = corsBands[i] * 0.74 + targetEnergy * 0.26;
+            const targetPx = Math.max(2, corsBands[i] * maxBarHeight);
+            barHeights[i] = targetPx;
 
-          if (peaks[i] > 0.005) {
-            allSettledAtRest = false;
-          } else {
-            peaks[i] = 0;
+            if (barHeights[i] >= peakHeights[i]) {
+              peakHeights[i] = barHeights[i];
+            } else {
+              peakHeights[i] = Math.max(2, Math.max(barHeights[i], peakHeights[i] - 0.8));
+            }
           }
         }
       }
@@ -137,36 +192,37 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({ isPlaying }) =
       const availableWidth = logicalWidth - horizontalPadding * 2;
       const step = availableWidth / BAR_COUNT;
       const barWidth = Math.max(2.5, Math.min(6, step * 0.66));
-      const maxBarHeight = Math.max(12, logicalHeight - 6);
-
-      // Vertical Blue Gradient (#2563EB at bottom -> #38BDF8 at top)
-      const blueGradient = ctx.createLinearGradient(0, logicalHeight, 0, 0);
-      blueGradient.addColorStop(0.0, '#2563EB');
-      blueGradient.addColorStop(0.55, '#3B82F6');
-      blueGradient.addColorStop(1.0, '#38BDF8');
 
       for (let i = 0; i < BAR_COUNT; i++) {
-        const amp = bars[i];
-        const peakAmp = peaks[i];
+        const barHeight = Math.max(2, Math.min(maxBarHeight, barHeights[i]));
+        const peakHeight = Math.max(2, Math.min(maxBarHeight, peakHeights[i]));
         const x = horizontalPadding + i * step + (step - barWidth) / 2;
-
-        // Minimum 2px resting baseline height anchored at the bottom
-        const barHeight = !isAudible || amp <= 0.003 ? 2 : Math.max(2, amp * maxBarHeight);
         const y = logicalHeight - barHeight;
+        const heightRatio = barHeight / maxBarHeight;
 
-        ctx.fillStyle = blueGradient;
-        drawRoundedBar(x, y, barWidth, barHeight, Math.min(3, barWidth / 2));
-
-        // White floating peak-hold segment (2px height) falling with gravity when audible
-        if (isAudible && peakAmp > 0.02) {
-          const peakHeight = Math.max(2, peakAmp * maxBarHeight);
-          const peakY = Math.max(1, logicalHeight - peakHeight - 3.5);
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
-          drawRoundedBar(x, peakY, barWidth, 2, 1);
+        // Vertical blue gradient (#2563EB at base -> #38BDF8 bright cyan at top tip),
+        // illuminating slightly toward white-cyan (#E0F2FE) when band exceeds 80% height
+        const barGradient = ctx.createLinearGradient(0, logicalHeight, 0, y);
+        barGradient.addColorStop(0.0, '#2563EB');
+        if (heightRatio > 0.8) {
+          barGradient.addColorStop(0.75, '#38BDF8');
+          barGradient.addColorStop(1.0, '#E0F2FE');
+        } else {
+          barGradient.addColorStop(1.0, '#38BDF8');
         }
+
+        ctx.fillStyle = barGradient;
+        drawTopRoundedBar(x, y, barWidth, barHeight, Math.min(3, barWidth / 2));
+
+        // Floating white Peak Hold segment (#F8FAFC, 2px tall) right above each bar
+        const peakY = !isAudible
+          ? logicalHeight - 2
+          : Math.max(0, Math.min(logicalHeight - 2, logicalHeight - peakHeight - 2));
+        ctx.fillStyle = '#F8FAFC';
+        ctx.fillRect(x, peakY, barWidth, 2);
       }
 
-      if (!isAudible && allSettledAtRest) {
+      if (!isPlayingRef.current && !isAudible) {
         rafIdRef.current = null;
         return;
       }
@@ -214,3 +270,4 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({ isPlaying }) =
     </div>
   );
 };
+

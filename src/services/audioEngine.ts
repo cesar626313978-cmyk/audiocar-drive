@@ -22,6 +22,7 @@ export class AudioEngine {
   private activeTrack: Track | null = null;
   private currentBlobUrl: string | null = null;
   private userIntendedPlaying: boolean = false;
+  private isSearchingOrBuffering: boolean = false;
   private watchdogInterval: any = null;
 
   private onTimeUpdateCallback: ((time: number, duration: number) => void) | null = null;
@@ -63,7 +64,7 @@ export class AudioEngine {
       this.enforceTeslaExclusiveMediaSessionPlaying();
 
       // 4. Recover immediately if the browser paused <audio> autonomously (without user pause)
-      if (this.audio.paused && !this.audio.ended && this.audio.src) {
+      if (this.audio.paused && !this.audio.ended && this.audio.src && !this.isSearchingOrBuffering) {
         this.audio.play().catch(() => {
           if (this.onPlayActionCallback) {
             this.onPlayActionCallback();
@@ -78,35 +79,52 @@ export class AudioEngine {
   }
 
   /**
+   * Strict silence rule check: true only when audio is actively playing, buffered (readyState >= 3),
+   * advancing (currentTime > 0), and not searching or buffering.
+   */
+  public isAudible(): boolean {
+    return (
+      !this.audio.paused &&
+      this.audio.readyState >= 3 &&
+      this.audio.currentTime > 0 &&
+      !this.isSearchingOrBuffering
+    );
+  }
+
+  /**
+   * Reads real-time FFT frequency data from AnalyserNode into dataArray and returns the total energy sum.
+   */
+  public readFrequencyData(targetBuffer: Uint8Array): number {
+    if (!this.isAudible() || !this.analyser || !this.audioCtx) {
+      targetBuffer.fill(0);
+      return 0;
+    }
+    if (this.audioCtx.state === 'suspended') {
+      this.audioCtx.resume().catch(() => {});
+    }
+    try {
+      this.analyser.getByteFrequencyData(targetBuffer as Uint8Array<ArrayBuffer>);
+      let sum = 0;
+      for (let i = 0; i < targetBuffer.length; i++) {
+        sum += targetBuffer[i];
+      }
+      return sum;
+    } catch {
+      targetBuffer.fill(0);
+      return 0;
+    }
+  }
+
+  /**
    * Safely retrieves real-time frequency data from the Web Audio AnalyserNode.
    * Returns true if real non-zero frequency energy is present, or false if unavailable/silent/CORS-restricted.
    */
   public getFrequencyData(targetBuffer: Uint8Array): boolean {
-    if (
-      !this.analyser ||
-      !this.audioCtx ||
-      this.audioCtx.state !== 'running' ||
-      this.audio.paused ||
-      this.audio.readyState < 3 ||
-      this.audio.currentTime <= 0
-    ) {
-      return false;
-    }
-    try {
-      this.analyser.getByteFrequencyData(targetBuffer as Uint8Array<ArrayBuffer>);
-      let energySum = 0;
-      for (let i = 0; i < targetBuffer.length; i++) {
-        energySum += targetBuffer[i];
-        if (energySum > 15) return true;
-      }
-      return false;
-    } catch {
-      return false;
-    }
+    return this.readFrequencyData(targetBuffer) > 0;
   }
 
   public isAudioPlaying(): boolean {
-    return !this.audio.paused && this.audio.readyState >= 3 && this.audio.currentTime > 0;
+    return this.isAudible();
   }
 
   public hasLoadedSourceFor(trackId: string): boolean {
@@ -219,20 +237,19 @@ export class AudioEngine {
       this.trebleFilter.type = 'highshelf';
       this.trebleFilter.frequency.value = 4000;
 
-      // Non-intrusive AnalyserNode branch for real-time 56-bar spectrum visualization
+      // Real-time AnalyserNode (fftSize = 256, smoothingTimeConstant = 0.75) connected to destination
       this.analyser = this.audioCtx.createAnalyser();
       this.analyser.fftSize = 256;
-      this.analyser.smoothingTimeConstant = 0.82;
+      this.analyser.smoothingTimeConstant = 0.75;
 
       source
         .connect(this.gainNode)
         .connect(this.bassFilter)
         .connect(this.midFilter)
         .connect(this.trebleFilter)
-        .connect(this.compressor);
-
-      this.compressor.connect(this.audioCtx.destination);
-      this.compressor.connect(this.analyser);
+        .connect(this.compressor)
+        .connect(this.analyser)
+        .connect(this.audioCtx.destination);
 
       this.startAudioFocusKeepAlive();
     } catch (e) {
@@ -255,6 +272,9 @@ export class AudioEngine {
 
   private setupListeners() {
     this.audio.addEventListener('timeupdate', () => {
+      if (this.audio.readyState >= 3 && !this.audio.paused) {
+        this.isSearchingOrBuffering = false;
+      }
       if (this.onTimeUpdateCallback) {
         this.onTimeUpdateCallback(this.audio.currentTime, this.audio.duration || 0);
       }
@@ -270,13 +290,31 @@ export class AudioEngine {
 
     this.audio.addEventListener('playing', () => {
       this.userIntendedPlaying = true;
+      this.isSearchingOrBuffering = false;
       this.enforceTeslaExclusiveMediaSessionPlaying();
       if (this.onStateChangeCallback) {
         this.onStateChangeCallback(true);
       }
     });
 
+    this.audio.addEventListener('canplay', () => {
+      this.isSearchingOrBuffering = false;
+    });
+
+    this.audio.addEventListener('canplaythrough', () => {
+      this.isSearchingOrBuffering = false;
+    });
+
+    this.audio.addEventListener('seeked', () => {
+      this.isSearchingOrBuffering = false;
+    });
+
+    this.audio.addEventListener('seeking', () => {
+      this.isSearchingOrBuffering = true;
+    });
+
     this.audio.addEventListener('pause', () => {
+      this.isSearchingOrBuffering = false;
       if ('mediaSession' in navigator) {
         try {
           if (this.activeTrack && !navigator.mediaSession.metadata) {
@@ -293,6 +331,7 @@ export class AudioEngine {
     });
 
     this.audio.addEventListener('ended', () => {
+      this.isSearchingOrBuffering = false;
       if ('mediaSession' in navigator) {
         try {
           navigator.mediaSession.playbackState = 'paused';
@@ -306,12 +345,14 @@ export class AudioEngine {
     });
 
     this.audio.addEventListener('stalled', () => {
+      this.isSearchingOrBuffering = true;
       if (this.userIntendedPlaying && this.audio.src) {
         this.audio.play().catch(() => {});
       }
     });
 
     this.audio.addEventListener('waiting', () => {
+      this.isSearchingOrBuffering = true;
       if (this.userIntendedPlaying && this.audio.src) {
         this.startAudioFocusKeepAlive();
       }
@@ -452,6 +493,7 @@ export class AudioEngine {
 
     // 2. Immediately pause current audio and reset time to 0 so previous track never overlaps
     this.stopAllOtherAudioSources();
+    this.isSearchingOrBuffering = true;
     this.audio.pause();
     this.audio.currentTime = 0;
 
@@ -500,6 +542,7 @@ export class AudioEngine {
       }
 
       await this.audio.play();
+      this.isSearchingOrBuffering = false;
 
       // Re-verify atomic request ID after async play() resolves
       if (requestId !== this.playRequestId) {
@@ -515,6 +558,9 @@ export class AudioEngine {
       this.startPositionStateTracker();
       return { isOffline: resolved.fromCache };
     } catch (err: any) {
+      if (requestId === this.playRequestId) {
+        this.isSearchingOrBuffering = false;
+      }
       if (err?.name === 'AbortError' || requestId !== this.playRequestId) {
         return { isOffline: false };
       }
