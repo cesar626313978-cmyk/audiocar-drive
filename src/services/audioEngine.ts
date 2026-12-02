@@ -2,11 +2,17 @@ import { Track, AudioSettings } from '../types/audio';
 import { AudioCacheDB } from './db';
 import { GoogleDriveService } from './drive';
 
+const TRACK_GAIN_STORAGE_KEY = 'audiocar_track_gain_v1';
+const TARGET_RMS = 0.16;
+const MIN_AUTO_GAIN = 0.55;
+const MAX_AUTO_GAIN = 1.85;
+
 export class AudioEngine {
   private audio: HTMLAudioElement;
   private audioCtx: AudioContext | null = null;
   private gainNode: GainNode | null = null;
-  private compressor: DynamicsCompressorNode | null = null;
+  private autoGainNode: GainNode | null = null;
+  private compressorNode: DynamicsCompressorNode | null = null;
   private analyser: AnalyserNode | null = null;
   private bassFilter: BiquadFilterNode | null = null;
   private midFilter: BiquadFilterNode | null = null;
@@ -16,14 +22,30 @@ export class AudioEngine {
   private keepAliveGain: GainNode | null = null;
   private wakeLock: any = null;
 
+  // Auto-Gain (RMS volume normalization) state and persistent localStorage cache
+  private agcEnabled: boolean = true;
+  private trackGainMap: Record<string, number> = {};
+  private pendingGainCalculations: Set<string> = new Set();
+
   // Atomic request counter & AbortController to prevent track overlap on rapid skips
   private playRequestId: number = 0;
   private currentAbortController: AbortController | null = null;
+  private prewarmAbortController: AbortController | null = null;
   private activeTrack: Track | null = null;
   private currentBlobUrl: string | null = null;
   private userIntendedPlaying: boolean = false;
   private isSearchingOrBuffering: boolean = false;
+  private earlyTransitionTriggered: boolean = false;
   private watchdogInterval: any = null;
+
+  // In-memory Map of ready-to-use Blob URLs so track transitions while minimized need zero network/async wait
+  private memoryBlobUrls: Map<string, { blobUrl: string; fromCache: boolean }> = new Map();
+  private nextPreparedTrack: {
+    track: Track;
+    queueIndex: number;
+    blobUrl: string | null;
+    fromCache: boolean;
+  } | null = null;
 
   private onTimeUpdateCallback: ((time: number, duration: number) => void) | null = null;
   private onTrackEndCallback: (() => void) | null = null;
@@ -32,6 +54,10 @@ export class AudioEngine {
   private onNextTrackCallback: (() => void) | null = null;
   private onPlayActionCallback: (() => void) | null = null;
   private onPauseActionCallback: (() => void) | null = null;
+  private onAutoAdvanceTrackCallback:
+    | ((track: Track, queueIndex: number, isOffline: boolean) => void)
+    | null = null;
+  private onTrackPlayingCallback: ((track: Track) => void) | null = null;
   private mediaSessionHandlersRegistered: boolean = false;
 
   private positionStateInterval: any = null;
@@ -41,15 +67,74 @@ export class AudioEngine {
     this.audio.crossOrigin = 'anonymous';
     this.audio.preload = 'auto';
     this.audio.dataset.engine = 'audiocar-drive-primary';
+    this.loadTrackGainCache();
     this.setupListeners();
+    this.setupVisibilityAndWakeLockListeners();
     this.registerExclusiveMediaSessionHandlers();
     this.startAntiFreezeWatchdog();
+  }
+
+  private loadTrackGainCache() {
+    if (typeof localStorage === 'undefined') return;
+    try {
+      const raw = localStorage.getItem(TRACK_GAIN_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          this.trackGainMap = parsed;
+        }
+      }
+    } catch {
+      this.trackGainMap = {};
+    }
+  }
+
+  private persistTrackGainCache() {
+    if (typeof localStorage === 'undefined') return;
+    try {
+      localStorage.setItem(TRACK_GAIN_STORAGE_KEY, JSON.stringify(this.trackGainMap));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  private setupVisibilityAndWakeLockListeners() {
+    if (typeof document === 'undefined') return;
+    document.addEventListener('visibilitychange', () => {
+      if (!this.userIntendedPlaying) return;
+
+      // Keep audio context and silent bridge alive whether entering or leaving minimized state
+      if (this.audioCtx && this.audioCtx.state === 'suspended') {
+        this.audioCtx.resume().catch(() => {});
+      }
+      this.startAudioFocusKeepAlive();
+      this.enforceTeslaExclusiveMediaSessionPlaying();
+
+      if (!document.hidden) {
+        this.acquireWakeLock();
+      }
+    });
   }
 
   private startAntiFreezeWatchdog() {
     if (this.watchdogInterval) clearInterval(this.watchdogInterval);
     this.watchdogInterval = setInterval(async () => {
-      if (!this.userIntendedPlaying) return;
+      if (!this.userIntendedPlaying) {
+        // Even while paused, keep MediaSession metadata, action handlers, and 'paused' state alive
+        // so the Tesla steering wheel left scroll wheel can resume at any time without losing focus
+        if (this.activeTrack && 'mediaSession' in navigator) {
+          try {
+            if (!navigator.mediaSession.metadata) {
+              this.updateMediaSessionMetadata(this.activeTrack);
+            }
+            navigator.mediaSession.playbackState = 'paused';
+            this.registerExclusiveMediaSessionHandlers(true);
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
 
       // 1. Resume Web Audio context if Chromium attempted to suspend it
       if (this.audioCtx && this.audioCtx.state === 'suspended') {
@@ -65,7 +150,7 @@ export class AudioEngine {
 
       // 4. Recover immediately if the browser paused <audio> autonomously (without user pause)
       if (this.audio.paused && !this.audio.ended && this.audio.src && !this.isSearchingOrBuffering) {
-        this.audio.play().catch(() => {
+        this.playWithBackgroundRetry(this.playRequestId).catch(() => {
           if (this.onPlayActionCallback) {
             this.onPlayActionCallback();
           }
@@ -76,6 +161,34 @@ export class AudioEngine {
 
   public getCurrentRequestId(): number {
     return this.playRequestId;
+  }
+
+  /**
+   * Stores a Blob URL in the in-memory Map with bounded LRU eviction so RAM stays clean
+   * while guaranteeing instant synchronous access for the active and upcoming tracks.
+   */
+  private storeMemoryBlobUrl(trackId: string, blobUrl: string, fromCache: boolean) {
+    const existing = this.memoryBlobUrls.get(trackId);
+    if (existing && existing.blobUrl !== blobUrl && existing.blobUrl !== this.currentBlobUrl) {
+      URL.revokeObjectURL(existing.blobUrl);
+    }
+    this.memoryBlobUrls.delete(trackId);
+    this.memoryBlobUrls.set(trackId, { blobUrl, fromCache });
+
+    // Keep up to 10 pre-created Blob URLs in RAM
+    if (this.memoryBlobUrls.size > 10) {
+      for (const [oldTrackId, entry] of this.memoryBlobUrls.entries()) {
+        if (
+          oldTrackId !== this.activeTrack?.id &&
+          oldTrackId !== this.nextPreparedTrack?.track.id &&
+          entry.blobUrl !== this.currentBlobUrl
+        ) {
+          URL.revokeObjectURL(entry.blobUrl);
+          this.memoryBlobUrls.delete(oldTrackId);
+          break;
+        }
+      }
+    }
   }
 
   /**
@@ -165,26 +278,41 @@ export class AudioEngine {
    * Acquires Screen/System WakeLock so the automotive browser never throttles background timers or audio buffers
    */
   private async acquireWakeLock() {
-    if ('wakeLock' in navigator && (!this.wakeLock || this.wakeLock.released)) {
+    if (typeof navigator !== 'undefined' && 'wakeLock' in navigator && (!this.wakeLock || this.wakeLock.released)) {
       try {
         this.wakeLock = await (navigator as any).wakeLock.request('screen');
         this.wakeLock.addEventListener('release', () => {
           this.wakeLock = null;
+          if (this.userIntendedPlaying && typeof document !== 'undefined' && !document.hidden) {
+            this.acquireWakeLock();
+          }
         });
       } catch {
-        // WakeLock not permitted or unsupported
+        // WakeLock not permitted or unsupported while hidden
       }
     }
   }
 
+  /**
+   * Silent continuity bridge (Web Audio Keep-Alive) with gain.value = 0.0001 connected to audioCtx.destination.
+   * Prevents Tesla Chromium from suspending the audio process of the minimized tab during track transitions.
+   */
   private startAudioFocusKeepAlive() {
-    if (!this.audioCtx || this.keepAliveOsc) return;
+    if (!this.audioCtx) return;
+    if (this.keepAliveOsc && this.keepAliveGain) {
+      try {
+        this.keepAliveGain.gain.setValueAtTime(0.0001, this.audioCtx.currentTime);
+      } catch {
+        this.keepAliveGain.gain.value = 0.0001;
+      }
+      return;
+    }
     try {
       this.keepAliveOsc = this.audioCtx.createOscillator();
       this.keepAliveGain = this.audioCtx.createGain();
       this.keepAliveOsc.type = 'sine';
       this.keepAliveOsc.frequency.value = 20;
-      this.keepAliveGain.gain.value = 0.00001;
+      this.keepAliveGain.gain.value = 0.0001;
       this.keepAliveOsc.connect(this.keepAliveGain);
       this.keepAliveGain.connect(this.audioCtx.destination);
       this.keepAliveOsc.start();
@@ -221,9 +349,8 @@ export class AudioEngine {
 
       const source = this.audioCtx.createMediaElementSource(this.audio);
       this.gainNode = this.audioCtx.createGain();
-      this.compressor = this.audioCtx.createDynamicsCompressor();
 
-      // Equalizer filters
+      // 3-Band Cabin Equalizer filters
       this.bassFilter = this.audioCtx.createBiquadFilter();
       this.bassFilter.type = 'lowshelf';
       this.bassFilter.frequency.value = 250;
@@ -237,6 +364,14 @@ export class AudioEngine {
       this.trebleFilter.type = 'highshelf';
       this.trebleFilter.frequency.value = 4000;
 
+      // 1. autoGainNode (GainNode): adjusts per-track base gain between 0.55x and 1.85x
+      this.autoGainNode = this.audioCtx.createGain();
+      this.autoGainNode.gain.value = 1.0;
+
+      // 2. compressorNode (DynamicsCompressorNode): gentle cabin leveler & anti-clipping limiter
+      this.compressorNode = this.audioCtx.createDynamicsCompressor();
+      this.applyCompressorParams();
+
       // Real-time AnalyserNode (fftSize = 256, smoothingTimeConstant = 0.75) connected to destination
       this.analyser = this.audioCtx.createAnalyser();
       this.analyser.fftSize = 256;
@@ -247,14 +382,136 @@ export class AudioEngine {
         .connect(this.bassFilter)
         .connect(this.midFilter)
         .connect(this.trebleFilter)
-        .connect(this.compressor)
+        .connect(this.autoGainNode)
+        .connect(this.compressorNode)
         .connect(this.analyser)
         .connect(this.audioCtx.destination);
+
+      if (this.activeTrack) {
+        this.applyTrackAutoGain(this.activeTrack.id);
+      }
 
       this.startAudioFocusKeepAlive();
     } catch (e) {
       console.warn('Web Audio API initialization deferred or failed:', e);
     }
+  }
+
+  private applyCompressorParams() {
+    if (!this.compressorNode || !this.audioCtx) return;
+    const now = this.audioCtx.currentTime;
+    if (this.agcEnabled) {
+      this.compressorNode.threshold.setValueAtTime(-18, now);
+      this.compressorNode.knee.setValueAtTime(18, now);
+      this.compressorNode.ratio.setValueAtTime(4, now);
+      this.compressorNode.attack.setValueAtTime(0.005, now);
+      this.compressorNode.release.setValueAtTime(0.25, now);
+    } else {
+      this.compressorNode.threshold.setValueAtTime(0, now);
+      this.compressorNode.knee.setValueAtTime(0, now);
+      this.compressorNode.ratio.setValueAtTime(1, now);
+      this.compressorNode.attack.setValueAtTime(0.005, now);
+      this.compressorNode.release.setValueAtTime(0.25, now);
+    }
+  }
+
+  /**
+   * Smoothly applies the cached (or default 1.0x) Auto-Gain factor for `trackId` in 0 ms via setTargetAtTime.
+   */
+  private applyTrackAutoGain(trackId: string | null) {
+    if (!this.autoGainNode || !this.audioCtx) return;
+    const now = this.audioCtx.currentTime;
+    if (!this.agcEnabled || !trackId) {
+      this.autoGainNode.gain.setTargetAtTime(1.0, now, 0.08);
+      return;
+    }
+    const cachedFactor = this.trackGainMap[trackId];
+    const targetGain =
+      cachedFactor !== undefined
+        ? Math.min(MAX_AUTO_GAIN, Math.max(MIN_AUTO_GAIN, cachedFactor))
+        : 1.0;
+    this.autoGainNode.gain.setTargetAtTime(targetGain, now, 0.08);
+  }
+
+  /**
+   * Non-blocking background RMS calculation over the first ~20 seconds of a track's Blob using OfflineAudioContext.
+   * Computes correction factor for targetRMS = 0.16 (clamped 0.55x..1.85x), caches it in localStorage
+   * ('audiocar_track_gain_v1') for 0 ms instant application on subsequent plays, and applies smoothly to autoGainNode.
+   */
+  private ensureTrackAutoGainCalculated(trackId: string, blob: Blob) {
+    if (this.trackGainMap[trackId] !== undefined || this.pendingGainCalculations.has(trackId)) {
+      if (this.activeTrack?.id === trackId) {
+        this.applyTrackAutoGain(trackId);
+      }
+      return;
+    }
+
+    this.pendingGainCalculations.add(trackId);
+
+    setTimeout(async () => {
+      try {
+        const OfflineCtxClass =
+          window.OfflineAudioContext || (window as any).webkitOfflineAudioContext;
+        if (!OfflineCtxClass) return;
+
+        // Decode a ~950 KB slice (~25-30s of compressed audio) first; fall back to full blob if container requires it
+        const sliceBytes = Math.min(blob.size, 950 * 1024);
+        const partialBlob = blob.slice(0, sliceBytes);
+        let audioBuffer: AudioBuffer | null = null;
+
+        try {
+          const arrayBuf = await partialBlob.arrayBuffer();
+          const offlineCtx = new OfflineCtxClass(1, 1, 22050);
+          audioBuffer = await offlineCtx.decodeAudioData(arrayBuf);
+        } catch {
+          // Container format (e.g. MP4/FLAC) needed full buffer header/atoms
+          const fullBuf = await blob.slice(0, Math.min(blob.size, 5 * 1024 * 1024)).arrayBuffer();
+          const offlineCtx = new OfflineCtxClass(1, 1, 22050);
+          audioBuffer = await offlineCtx.decodeAudioData(fullBuf);
+        }
+
+        if (!audioBuffer) return;
+
+        const sampleRate = audioBuffer.sampleRate || 22050;
+        const maxSamples = Math.min(audioBuffer.length, Math.floor(sampleRate * 20));
+        if (maxSamples <= 0) return;
+
+        const ch0 = audioBuffer.getChannelData(0);
+        const ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : ch0;
+
+        let sumSquares = 0;
+        let count = 0;
+        const step = 16; // Sample every 16th frame for sub-3ms CPU overhead
+
+        for (let i = 0; i < maxSamples; i += step) {
+          const sample = 0.5 * (ch0[i] + ch1[i]);
+          const abs = Math.abs(sample);
+          // Skip leading/digital silence (< 0.002) so silent intros don't artificially inflate gain
+          if (abs > 0.002) {
+            sumSquares += sample * sample;
+            count++;
+          }
+        }
+
+        const rms = count > 32 ? Math.sqrt(sumSquares / count) : TARGET_RMS;
+        const rawFactor = rms > 0.005 ? TARGET_RMS / rms : 1.0;
+        const clampedGain = Math.min(
+          MAX_AUTO_GAIN,
+          Math.max(MIN_AUTO_GAIN, Number(rawFactor.toFixed(3)))
+        );
+
+        this.trackGainMap[trackId] = clampedGain;
+        this.persistTrackGainCache();
+
+        if (this.activeTrack?.id === trackId) {
+          this.applyTrackAutoGain(trackId);
+        }
+      } catch {
+        // If audio decoding fails for any reason, default safely to 1.0x
+      } finally {
+        this.pendingGainCalculations.delete(trackId);
+      }
+    }, 20);
   }
 
   private enforceTeslaExclusiveMediaSessionPlaying() {
@@ -270,11 +527,129 @@ export class AudioEngine {
     }
   }
 
+  /**
+   * Executes audio.play() on the single <audio> instance with automatic background retries
+   * at 150ms and 400ms after ensuring audioCtx.resume().
+   */
+  private playWithBackgroundRetry(requestId = this.playRequestId): Promise<void> {
+    this.initWebAudio();
+    if (this.audioCtx && this.audioCtx.state === 'suspended') {
+      this.audioCtx.resume().catch(() => {});
+    }
+    this.startAudioFocusKeepAlive();
+
+    const attemptPlay = async (delayMs: number) => {
+      if (delayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+      if (requestId !== this.playRequestId || !this.userIntendedPlaying) return;
+      if (this.audioCtx && this.audioCtx.state === 'suspended') {
+        await this.audioCtx.resume().catch(() => {});
+      }
+      this.startAudioFocusKeepAlive();
+      await this.audio.play();
+      this.isSearchingOrBuffering = false;
+      this.enforceTeslaExclusiveMediaSessionPlaying();
+    };
+
+    return attemptPlay(0).catch(() => {
+      return attemptPlay(150).catch(() => {
+        return attemptPlay(400);
+      });
+    });
+  }
+
+  /**
+   * Checks whether the current track is within 0.35 seconds of finishing and triggers
+   * an immediate synchronous transition on the same <audio> element without any network await.
+   */
+  private checkEarlyTrackTransition() {
+    if (!this.userIntendedPlaying || this.earlyTransitionTriggered || this.audio.paused) {
+      return;
+    }
+    const duration = this.audio.duration;
+    const currentTime = this.audio.currentTime;
+    if (
+      duration > 1.5 &&
+      isFinite(duration) &&
+      currentTime > 0.5 &&
+      duration - currentTime <= 0.35 &&
+      duration - currentTime >= 0
+    ) {
+      this.triggerSeamlessNextTrackTransition();
+    }
+  }
+
+  /**
+   * Immediately assigns the pre-loaded Blob URL to the same <audio> element and calls audio.play()
+   * in the same synchronous thread without intermediate network awaits or MediaSession pauses.
+   */
+  private triggerSeamlessNextTrackTransition() {
+    if (this.earlyTransitionTriggered) return;
+    this.earlyTransitionTriggered = true;
+    this.userIntendedPlaying = true;
+    this.isSearchingOrBuffering = false;
+    this.startAudioFocusKeepAlive();
+
+    const prepared = this.nextPreparedTrack;
+    const memoryEntry = prepared ? this.memoryBlobUrls.get(prepared.track.id) : null;
+    const readyBlobUrl = prepared?.blobUrl || memoryEntry?.blobUrl || null;
+    const fromCache = prepared?.fromCache ?? memoryEntry?.fromCache ?? true;
+
+    if (prepared && readyBlobUrl) {
+      const nextTrack = prepared.track;
+      const nextIndex = prepared.queueIndex;
+      const requestId = ++this.playRequestId;
+
+      if (this.currentAbortController) {
+        this.currentAbortController.abort();
+        this.currentAbortController = null;
+      }
+
+      this.activeTrack = nextTrack;
+      this.currentBlobUrl = readyBlobUrl;
+
+      // Never change MediaSession playbackState to 'paused' or 'none': update metadata and keep 'playing'
+      this.updateMediaSessionMetadata(nextTrack);
+      this.enforceTeslaExclusiveMediaSessionPlaying();
+
+      // Synchronously assign pre-loaded Blob URL on the exact same <audio> element and call play()
+      this.audio.src = readyBlobUrl;
+      this.audio.currentTime = 0;
+      if (this.gainNode) {
+        this.gainNode.gain.value = 1;
+      }
+      this.applyTrackAutoGain(nextTrack.id);
+
+      // Reset earlyTransitionTriggered once the new track starts advancing
+      this.earlyTransitionTriggered = false;
+
+      this.playWithBackgroundRetry(requestId).catch((err) => {
+        console.warn('Background seamless play retry warning:', err);
+      });
+
+      this.startPositionStateTracker();
+
+      if (this.onAutoAdvanceTrackCallback) {
+        this.onAutoAdvanceTrackCallback(nextTrack, nextIndex, fromCache);
+      }
+      return;
+    }
+
+    // Fallback if nextPreparedTrack wasn't ready in RAM yet (e.g. still downloading or end of non-repeating queue)
+    this.earlyTransitionTriggered = false;
+    this.enforceTeslaExclusiveMediaSessionPlaying();
+    if (this.onTrackEndCallback) {
+      this.onTrackEndCallback();
+    }
+  }
+
   private setupListeners() {
     this.audio.addEventListener('timeupdate', () => {
       if (this.audio.readyState >= 3 && !this.audio.paused) {
         this.isSearchingOrBuffering = false;
       }
+      this.checkEarlyTrackTransition();
       if (this.onTimeUpdateCallback) {
         this.onTimeUpdateCallback(this.audio.currentTime, this.audio.duration || 0);
       }
@@ -282,6 +657,8 @@ export class AudioEngine {
 
     this.audio.addEventListener('play', () => {
       this.userIntendedPlaying = true;
+      this.startAudioFocusKeepAlive();
+      this.acquireWakeLock();
       this.enforceTeslaExclusiveMediaSessionPlaying();
       if (this.onStateChangeCallback) {
         this.onStateChangeCallback(true);
@@ -291,9 +668,15 @@ export class AudioEngine {
     this.audio.addEventListener('playing', () => {
       this.userIntendedPlaying = true;
       this.isSearchingOrBuffering = false;
+      this.earlyTransitionTriggered = false;
+      this.startAudioFocusKeepAlive();
+      this.acquireWakeLock();
       this.enforceTeslaExclusiveMediaSessionPlaying();
       if (this.onStateChangeCallback) {
         this.onStateChangeCallback(true);
+      }
+      if (this.activeTrack && this.onTrackPlayingCallback) {
+        this.onTrackPlayingCallback(this.activeTrack);
       }
     });
 
@@ -315,6 +698,11 @@ export class AudioEngine {
 
     this.audio.addEventListener('pause', () => {
       this.isSearchingOrBuffering = false;
+      // During automatic track transitions or while userIntendedPlaying is true, NEVER drop MediaSession to 'paused'
+      if (this.userIntendedPlaying) {
+        this.enforceTeslaExclusiveMediaSessionPlaying();
+        return;
+      }
       if ('mediaSession' in navigator) {
         try {
           if (this.activeTrack && !navigator.mediaSession.metadata) {
@@ -332,22 +720,17 @@ export class AudioEngine {
 
     this.audio.addEventListener('ended', () => {
       this.isSearchingOrBuffering = false;
-      if ('mediaSession' in navigator) {
-        try {
-          navigator.mediaSession.playbackState = 'paused';
-        } catch {
-          // ignore
-        }
+      // Keep MediaSession 'playing' continuously during track transition
+      if (this.userIntendedPlaying) {
+        this.enforceTeslaExclusiveMediaSessionPlaying();
       }
-      if (this.onTrackEndCallback) {
-        this.onTrackEndCallback();
-      }
+      this.triggerSeamlessNextTrackTransition();
     });
 
     this.audio.addEventListener('stalled', () => {
       this.isSearchingOrBuffering = true;
       if (this.userIntendedPlaying && this.audio.src) {
-        this.audio.play().catch(() => {});
+        this.playWithBackgroundRetry(this.playRequestId).catch(() => {});
       }
     });
 
@@ -366,7 +749,9 @@ export class AudioEngine {
     onPrevTrack?: () => void,
     onNextTrack?: () => void,
     onPlayAction?: () => void,
-    onPauseAction?: () => void
+    onPauseAction?: () => void,
+    onAutoAdvanceTrack?: (track: Track, queueIndex: number, isOffline: boolean) => void,
+    onTrackPlaying?: (track: Track) => void
   ) {
     this.onTimeUpdateCallback = onTimeUpdate;
     this.onTrackEndCallback = onTrackEnd;
@@ -375,6 +760,8 @@ export class AudioEngine {
     if (onNextTrack) this.onNextTrackCallback = onNextTrack;
     if (onPlayAction) this.onPlayActionCallback = onPlayAction;
     if (onPauseAction) this.onPauseActionCallback = onPauseAction;
+    if (onAutoAdvanceTrack) this.onAutoAdvanceTrackCallback = onAutoAdvanceTrack;
+    if (onTrackPlaying) this.onTrackPlayingCallback = onTrackPlaying;
     this.registerExclusiveMediaSessionHandlers(true);
   }
 
@@ -434,17 +821,11 @@ export class AudioEngine {
   }
 
   public updateSettings(settings: AudioSettings) {
+    this.agcEnabled = settings.agcEnabled;
     if (!this.audioCtx) return;
 
-    if (this.compressor) {
-      if (settings.agcEnabled) {
-        this.compressor.threshold.setValueAtTime(-24, this.audioCtx.currentTime);
-        this.compressor.ratio.setValueAtTime(12, this.audioCtx.currentTime);
-      } else {
-        this.compressor.threshold.setValueAtTime(0, this.audioCtx.currentTime);
-        this.compressor.ratio.setValueAtTime(1, this.audioCtx.currentTime);
-      }
-    }
+    this.applyCompressorParams();
+    this.applyTrackAutoGain(this.activeTrack?.id || null);
 
     if (this.bassFilter) this.bassFilter.gain.value = settings.eqBands.bass;
     if (this.midFilter) this.midFilter.gain.value = settings.eqBands.mid;
@@ -457,24 +838,42 @@ export class AudioEngine {
     signal?: AbortSignal,
     cacheOnly = false
   ): Promise<{ blobUrl: string; fromCache: boolean } | null> {
+    // 1. Check in-memory Map of pre-created Blob URLs first (zero async wait if already in RAM)
+    const memoryCached = this.memoryBlobUrls.get(track.id);
+    if (memoryCached) {
+      return { blobUrl: memoryCached.blobUrl, fromCache: true };
+    }
+
+    // 2. Check IndexedDB audio cache
     let blob = await AudioCacheDB.getBlob(track.id);
     if (blob) {
-      return { blobUrl: URL.createObjectURL(blob), fromCache: true };
+      const blobUrl = URL.createObjectURL(blob);
+      this.storeMemoryBlobUrl(track.id, blobUrl, true);
+      // Calculate RMS in background if not yet cached in localStorage ('audiocar_track_gain_v1')
+      this.ensureTrackAutoGainCalculated(track.id, blob);
+      return { blobUrl, fromCache: true };
     }
+
     if (cacheOnly || !token) {
       return null;
     }
+
+    // 3. Download from Google Drive, persist to IndexedDB, and store ready Blob URL in RAM Map
     blob = await GoogleDriveService.fetchAudioBlobWithRetry(track, token, signal);
     if (signal?.aborted) {
       throw new DOMException('Track download aborted', 'AbortError');
     }
     await AudioCacheDB.saveBlob(track.id, blob);
-    return { blobUrl: URL.createObjectURL(blob), fromCache: false };
+    const blobUrl = URL.createObjectURL(blob);
+    this.storeMemoryBlobUrl(track.id, blobUrl, false);
+    // Calculate RMS in background over first ~20s and save to localStorage ('audiocar_track_gain_v1')
+    this.ensureTrackAutoGainCalculated(track.id, blob);
+    return { blobUrl, fromCache: false };
   }
 
   /**
    * Anti-overlapping track playback with atomic requestId and AbortController.
-   * Ensures only ONE track ever loads or plays, even if the user taps 10 tracks rapidly.
+   * Reuses the single <audio> element and uses pre-cached RAM Blob URLs synchronously when available.
    */
   public async playTrack(
     track: Track,
@@ -484,19 +883,18 @@ export class AudioEngine {
   ): Promise<{ isOffline: boolean }> {
     const requestId = ++this.playRequestId;
 
-    // 1. Abort any previous in-flight Drive download immediately
+    // 1. Abort any previous in-flight foreground Drive download immediately
     if (this.currentAbortController) {
       this.currentAbortController.abort();
     }
     const abortController = new AbortController();
     this.currentAbortController = abortController;
 
-    // 2. Immediately pause current audio and reset time to 0 so previous track never overlaps
+    // 2. Keep userIntendedPlaying = true BEFORE pausing old track so MediaSession never drops to 'paused'
+    this.userIntendedPlaying = true;
+    this.earlyTransitionTriggered = false;
+    this.agcEnabled = settings.agcEnabled;
     this.stopAllOtherAudioSources();
-    this.isSearchingOrBuffering = true;
-    this.audio.pause();
-    this.audio.currentTime = 0;
-
     this.activeTrack = track;
     this.acquireWakeLock();
 
@@ -505,31 +903,21 @@ export class AudioEngine {
       this.audioCtx.resume().catch(() => {});
     }
     this.startAudioFocusKeepAlive();
+    this.applyCompressorParams();
+    this.applyTrackAutoGain(track.id);
 
-    // Update MediaSession metadata immediately for Tesla OS display
+    // Update MediaSession metadata immediately and keep playbackState = 'playing'
     this.updateMediaSessionMetadata(track);
-    this.registerExclusiveMediaSessionHandlers();
+    this.enforceTeslaExclusiveMediaSessionPlaying();
 
-    try {
-      const resolved = await this.resolveTrackBlob(track, token, abortController.signal, false);
-
-      // 3. Atomic guard: if another track was requested while this blob was loading, discard it
-      if (requestId !== this.playRequestId || abortController.signal.aborted || !resolved) {
-        if (resolved?.blobUrl) {
-          URL.revokeObjectURL(resolved.blobUrl);
-        }
-        return { isOffline: false };
-      }
-
-      const previousBlobUrl = this.currentBlobUrl;
-      this.currentBlobUrl = resolved.blobUrl;
-
-      this.audio.src = resolved.blobUrl;
-      if (initialSeekTime > 0) {
-        this.audio.currentTime = initialSeekTime;
-      } else {
-        this.audio.currentTime = 0;
-      }
+    // Fast path: if the track's Blob URL is already pre-loaded in RAM Map, assign src and play() synchronously!
+    const ramReady = this.memoryBlobUrls.get(track.id);
+    if (ramReady) {
+      this.isSearchingOrBuffering = false;
+      this.currentBlobUrl = ramReady.blobUrl;
+      this.audio.src = ramReady.blobUrl;
+      this.audio.currentTime = initialSeekTime > 0 ? initialSeekTime : 0;
+      this.applyTrackAutoGain(track.id);
 
       if (this.gainNode && this.audioCtx) {
         if (settings.crossfadeSeconds > 0) {
@@ -541,17 +929,50 @@ export class AudioEngine {
         }
       }
 
-      await this.audio.play();
+      await this.playWithBackgroundRetry(requestId);
+      this.startPositionStateTracker();
+      return { isOffline: true };
+    }
+
+    // Slow path: track not yet in RAM Map (needs IndexedDB read or Google Drive fetch)
+    this.isSearchingOrBuffering = true;
+    this.audio.pause();
+    this.audio.currentTime = 0;
+
+    try {
+      const resolved = await this.resolveTrackBlob(track, token, abortController.signal, false);
+
+      // 3. Atomic guard: if another track was requested while this blob was loading, discard it
+      if (requestId !== this.playRequestId || abortController.signal.aborted || !resolved) {
+        return { isOffline: false };
+      }
+
+      this.currentBlobUrl = resolved.blobUrl;
+      this.audio.src = resolved.blobUrl;
+      if (initialSeekTime > 0) {
+        this.audio.currentTime = initialSeekTime;
+      } else {
+        this.audio.currentTime = 0;
+      }
+      this.applyTrackAutoGain(track.id);
+
+      if (this.gainNode && this.audioCtx) {
+        if (settings.crossfadeSeconds > 0) {
+          const now = this.audioCtx.currentTime;
+          this.gainNode.gain.setValueAtTime(0.15, now);
+          this.gainNode.gain.linearRampToValueAtTime(1, now + Math.min(settings.crossfadeSeconds, 3));
+        } else {
+          this.gainNode.gain.value = 1;
+        }
+      }
+
+      await this.playWithBackgroundRetry(requestId);
       this.isSearchingOrBuffering = false;
 
       // Re-verify atomic request ID after async play() resolves
       if (requestId !== this.playRequestId) {
         this.audio.pause();
         return { isOffline: resolved.fromCache };
-      }
-
-      if (previousBlobUrl && previousBlobUrl !== resolved.blobUrl) {
-        URL.revokeObjectURL(previousBlobUrl);
       }
 
       this.enforceTeslaExclusiveMediaSessionPlaying();
@@ -589,6 +1010,7 @@ export class AudioEngine {
     const abortController = new AbortController();
     this.currentAbortController = abortController;
 
+    this.agcEnabled = settings.agcEnabled;
     this.stopAllOtherAudioSources();
     this.audio.pause();
 
@@ -603,11 +1025,9 @@ export class AudioEngine {
       }
 
       if (requestId !== this.playRequestId || abortController.signal.aborted) {
-        URL.revokeObjectURL(resolved.blobUrl);
         return { restored: false, playing: false, autoplayBlocked: false, isOffline: resolved.fromCache };
       }
 
-      const previousBlobUrl = this.currentBlobUrl;
       this.currentBlobUrl = resolved.blobUrl;
       this.audio.src = resolved.blobUrl;
 
@@ -628,20 +1048,19 @@ export class AudioEngine {
         this.audio.addEventListener('loadedmetadata', applySavedTime, { once: true });
       }
 
-      if (previousBlobUrl && previousBlobUrl !== resolved.blobUrl) {
-        URL.revokeObjectURL(previousBlobUrl);
-      }
-
       if (!wasPlaying) {
         return { restored: true, playing: false, autoplayBlocked: false, isOffline: resolved.fromCache };
       }
 
       // Attempt automatic playback
       try {
+        this.userIntendedPlaying = true;
         this.initWebAudio();
         if (this.audioCtx && this.audioCtx.state === 'suspended') {
           await this.audioCtx.resume().catch(() => {});
         }
+        this.applyCompressorParams();
+        this.applyTrackAutoGain(track.id);
         applySavedTime();
         await this.audio.play();
 
@@ -654,11 +1073,13 @@ export class AudioEngine {
           this.gainNode.gain.value = 1;
         }
         this.startAudioFocusKeepAlive();
+        this.acquireWakeLock();
         this.enforceTeslaExclusiveMediaSessionPlaying();
         this.startPositionStateTracker();
         return { restored: true, playing: true, autoplayBlocked: false, isOffline: resolved.fromCache };
       } catch (playErr: any) {
         // Chromium blocked autoplay without user interaction (NotAllowedError)
+        this.userIntendedPlaying = false;
         console.warn('Autoplay blocked by browser policy, awaiting user gesture:', playErr?.name);
         return { restored: true, playing: false, autoplayBlocked: true, isOffline: resolved.fromCache };
       }
@@ -680,19 +1101,21 @@ export class AudioEngine {
     token: string | null,
     settings: AudioSettings
   ): Promise<boolean> {
+    this.userIntendedPlaying = true;
     this.stopAllOtherAudioSources();
     this.initWebAudio();
     if (this.audioCtx && this.audioCtx.state === 'suspended') {
       await this.audioCtx.resume().catch(() => {});
     }
     this.startAudioFocusKeepAlive();
+    this.acquireWakeLock();
 
     if (this.audio.src && this.activeTrack?.id === track.id) {
       try {
         if (seekTime > 0 && Math.abs(this.audio.currentTime - seekTime) > 2) {
           this.audio.currentTime = seekTime;
         }
-        await this.audio.play();
+        await this.playWithBackgroundRetry(this.playRequestId);
         this.enforceTeslaExclusiveMediaSessionPlaying();
         this.startPositionStateTracker();
         return true;
@@ -705,19 +1128,74 @@ export class AudioEngine {
     return true;
   }
 
-  public pausePlaybackPreservingSession() {
+  public pausePlaybackPreservingSession(trackFallback?: Track | null) {
     this.userIntendedPlaying = false;
+    if (trackFallback && !this.activeTrack) {
+      this.activeTrack = trackFallback;
+    }
     this.audio.pause();
+    // Keep silent Web Audio bridge active even while paused so Tesla Chromium never drops media focus
+    this.startAudioFocusKeepAlive();
+
     if ('mediaSession' in navigator) {
       try {
-        if (this.activeTrack && !navigator.mediaSession.metadata) {
+        if (this.activeTrack) {
           this.updateMediaSessionMetadata(this.activeTrack);
         }
         navigator.mediaSession.playbackState = 'paused';
+        if (
+          'setPositionState' in navigator.mediaSession &&
+          !isNaN(this.audio.duration) &&
+          this.audio.duration > 0
+        ) {
+          navigator.mediaSession.setPositionState({
+            duration: this.audio.duration,
+            playbackRate: this.audio.playbackRate || 1,
+            position: Math.min(this.audio.currentTime, this.audio.duration)
+          });
+        }
+        this.registerExclusiveMediaSessionHandlers(true);
       } catch {
         // ignore
       }
     }
+  }
+
+  /**
+   * Immediate steering-wheel / MediaSession play resume:
+   * 1. Awaits audioCtx.resume() if suspended
+   * 2. Reactivates the silent keep-alive oscillator (gain = 0.0001)
+   * 3. Immediately invokes audio.play() on the single <audio> instance
+   */
+  public async resumeImmediateFromSteeringWheel(): Promise<boolean> {
+    this.userIntendedPlaying = true;
+    this.stopAllOtherAudioSources();
+    this.initWebAudio();
+    if (this.audioCtx && this.audioCtx.state === 'suspended') {
+      await this.audioCtx.resume().catch(() => {});
+    }
+    this.startAudioFocusKeepAlive();
+    this.acquireWakeLock();
+    this.enforceTeslaExclusiveMediaSessionPlaying();
+
+    if (this.audio.src) {
+      try {
+        await this.audio.play();
+        this.isSearchingOrBuffering = false;
+        this.enforceTeslaExclusiveMediaSessionPlaying();
+        this.startPositionStateTracker();
+        return true;
+      } catch {
+        try {
+          await this.playWithBackgroundRetry(this.playRequestId);
+          this.startPositionStateTracker();
+          return true;
+        } catch {
+          return false;
+        }
+      }
+    }
+    return false;
   }
 
   public resumeOrReloadActiveTrack(): boolean {
@@ -725,22 +1203,18 @@ export class AudioEngine {
     this.stopAllOtherAudioSources();
     this.initWebAudio();
     this.startAudioFocusKeepAlive();
+    this.acquireWakeLock();
     if (this.audioCtx && this.audioCtx.state === 'suspended') {
       this.audioCtx.resume().catch(() => {});
     }
     this.enforceTeslaExclusiveMediaSessionPlaying();
 
     if (this.audio.src) {
-      this.audio
-        .play()
-        .then(() => {
-          this.enforceTeslaExclusiveMediaSessionPlaying();
-        })
-        .catch(() => {
-          if (this.onPlayActionCallback) {
-            this.onPlayActionCallback();
-          }
-        });
+      this.resumeImmediateFromSteeringWheel().catch(() => {
+        if (this.onPlayActionCallback) {
+          this.onPlayActionCallback();
+        }
+      });
       return true;
     } else if (this.onPlayActionCallback) {
       this.onPlayActionCallback();
@@ -761,19 +1235,26 @@ export class AudioEngine {
 
   public stopAndCleanup() {
     this.userIntendedPlaying = false;
+    this.earlyTransitionTriggered = false;
     this.playRequestId++;
     if (this.currentAbortController) {
       this.currentAbortController.abort();
       this.currentAbortController = null;
     }
+    if (this.prewarmAbortController) {
+      this.prewarmAbortController.abort();
+      this.prewarmAbortController = null;
+    }
     this.stopAudioFocusKeepAlive();
     this.audio.pause();
     this.audio.removeAttribute('src');
     this.audio.load();
-    if (this.currentBlobUrl) {
-      URL.revokeObjectURL(this.currentBlobUrl);
-      this.currentBlobUrl = null;
+    this.currentBlobUrl = null;
+    this.nextPreparedTrack = null;
+    for (const entry of this.memoryBlobUrls.values()) {
+      URL.revokeObjectURL(entry.blobUrl);
     }
+    this.memoryBlobUrls.clear();
     if ('mediaSession' in navigator) {
       try {
         navigator.mediaSession.playbackState = 'none';
@@ -785,6 +1266,7 @@ export class AudioEngine {
 
   public seek(time: number) {
     if (!isNaN(time) && isFinite(time)) {
+      this.earlyTransitionTriggered = false;
       this.audio.currentTime = time;
     }
   }
@@ -797,20 +1279,71 @@ export class AudioEngine {
     this.audio.volume = vol;
   }
 
+  /**
+   * Mandatory in-memory pre-download of the exact next track in the queue (respecting Shuffle or Folder order).
+   * Ensures `nextPreparedTrack` has its local `Blob URL` ready in RAM before the current song finishes.
+   */
+  public async prepareNextTrackInQueue(
+    nextTrack: Track | null,
+    nextQueueIndex: number,
+    token: string | null,
+    tracks: Track[] = [],
+    currentIndex = 0,
+    bufferAheadCount = 2
+  ) {
+    if (!nextTrack) {
+      this.nextPreparedTrack = null;
+      return;
+    }
+
+    // If already in RAM Map, bind it immediately with zero async delay
+    const existingRam = this.memoryBlobUrls.get(nextTrack.id);
+    if (existingRam) {
+      this.nextPreparedTrack = {
+        track: nextTrack,
+        queueIndex: nextQueueIndex,
+        blobUrl: existingRam.blobUrl,
+        fromCache: true
+      };
+    } else {
+      this.nextPreparedTrack = {
+        track: nextTrack,
+        queueIndex: nextQueueIndex,
+        blobUrl: null,
+        fromCache: false
+      };
+
+      try {
+        const resolved = await this.resolveTrackBlob(nextTrack, token, undefined, !token);
+        if (resolved && this.nextPreparedTrack?.track.id === nextTrack.id) {
+          this.nextPreparedTrack = {
+            track: nextTrack,
+            queueIndex: nextQueueIndex,
+            blobUrl: resolved.blobUrl,
+            fromCache: resolved.fromCache
+          };
+        }
+      } catch (e) {
+        console.warn('Pre-download of exact next track failed:', nextTrack.name, e);
+      }
+    }
+
+    // Also pre-warm additional upcoming tracks in background into IndexedDB + RAM Map
+    if (tracks.length > 1) {
+      await this.prewarmNextTracks(tracks, currentIndex, token, bufferAheadCount);
+    }
+  }
+
   public async prewarmNextTracks(tracks: Track[], currentIndex: number, token: string | null, count = 2) {
-    if (!token || tracks.length === 0) return;
+    if (tracks.length === 0) return;
     const limit = Math.max(1, Math.min(count, 3));
     for (let i = 1; i <= limit; i++) {
-      const nextTrack = tracks[(currentIndex + i) % tracks.length];
-      if (nextTrack) {
+      const candidate = tracks[(currentIndex + i) % tracks.length];
+      if (candidate && !this.memoryBlobUrls.has(candidate.id)) {
         try {
-          const cached = await AudioCacheDB.getBlob(nextTrack.id);
-          if (!cached) {
-            const blob = await GoogleDriveService.fetchAudioBlobWithRetry(nextTrack, token);
-            await AudioCacheDB.saveBlob(nextTrack.id, blob);
-          }
-        } catch (e) {
-          console.warn('Prewarm failed for track:', nextTrack.name);
+          await this.resolveTrackBlob(candidate, token, undefined, !token);
+        } catch {
+          // ignore background prewarm failure
         }
       }
     }
@@ -840,6 +1373,9 @@ export class AudioEngine {
   private startPositionStateTracker() {
     if (this.positionStateInterval) clearInterval(this.positionStateInterval);
     this.positionStateInterval = setInterval(() => {
+      // Also check 0.35s early transition every 250ms in case Chromium throttles timeupdate while minimized
+      this.checkEarlyTrackTransition();
+
       if ('mediaSession' in navigator && 'setPositionState' in navigator.mediaSession) {
         if (!this.audio.paused && !isNaN(this.audio.duration) && this.audio.duration > 0) {
           try {
@@ -853,7 +1389,7 @@ export class AudioEngine {
           }
         }
       }
-    }, 300);
+    }, 250);
   }
 }
 

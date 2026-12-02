@@ -100,8 +100,84 @@ export default function App() {
   const settingsRef = useRef<AudioSettings>(settings);
   const nextTrackRef = useRef<() => void>(() => {});
   const prevTrackRef = useRef<() => void>(() => {});
+  const actionsRef = useRef<{
+    play: () => void;
+    pause: () => void;
+    togglePlay: () => void;
+    next: () => void;
+    prev: () => void;
+  }>({
+    play: () => {},
+    pause: () => {},
+    togglePlay: () => {},
+    next: () => {},
+    prev: () => {}
+  });
   const playbackStateRef = useRef<PlaybackState>(playbackState);
   const activeFolderRef = useRef<{ id: string; name: string }>({ id: activeFolderId, name: folderName });
+  const plannedNextIndexRef = useRef<number | null>(null);
+
+  const computeNextQueueIndex = useCallback(
+    (
+      queue: Track[],
+      currentIndex: number,
+      repeatMode: 'off' | 'all' | 'one',
+      shuffle: boolean
+    ): number | null => {
+      if (queue.length === 0) return null;
+      if (repeatMode === 'one') return currentIndex;
+      if (shuffle) {
+        if (queue.length === 1) return 0;
+        let candidate = Math.floor(Math.random() * (queue.length - 1));
+        if (candidate >= currentIndex) candidate += 1;
+        return candidate;
+      }
+      const sequentialNext = currentIndex + 1;
+      if (sequentialNext < queue.length) {
+        return sequentialNext;
+      }
+      // In folder/car playback, wrap around when repeatMode is 'all' (or default continuous folder playback)
+      if (repeatMode === 'all') {
+        return 0;
+      }
+      return null;
+    },
+    []
+  );
+
+  const scheduleAndPreloadNextTrack = useCallback(
+    (override?: {
+      queue?: Track[];
+      queueIndex?: number;
+      repeatMode?: 'off' | 'all' | 'one';
+      shuffle?: boolean;
+      token?: string | null;
+    }) => {
+      const state = playbackStateRef.current;
+      const queue = override?.queue ?? state.queue;
+      const currentIndex = override?.queueIndex ?? state.queueIndex;
+      const repeatMode = override?.repeatMode ?? state.repeatMode;
+      const shuffle = override?.shuffle ?? state.shuffle;
+      const activeTok =
+        override?.token !== undefined
+          ? override.token
+          : tokenRef.current || GoogleDriveAuth.getStoredToken();
+
+      const nextIdx = computeNextQueueIndex(queue, currentIndex, repeatMode, shuffle);
+      plannedNextIndexRef.current = nextIdx;
+      const nextTrack = nextIdx !== null && queue[nextIdx] ? queue[nextIdx] : null;
+
+      audioEngine.prepareNextTrackInQueue(
+        nextTrack,
+        nextIdx ?? -1,
+        activeTok,
+        queue,
+        currentIndex,
+        settingsRef.current.bufferAheadCount
+      );
+    },
+    [computeNextQueueIndex]
+  );
 
   useEffect(() => {
     playbackStateRef.current = playbackState;
@@ -188,12 +264,7 @@ export default function App() {
           tokenRef.current = freshToken;
           const state = playbackStateRef.current;
           if (state.isPlaying && state.queue.length > 0) {
-            audioEngine.prewarmNextTracks(
-              state.queue,
-              state.queueIndex,
-              freshToken,
-              settingsRef.current.bufferAheadCount
-            );
+            scheduleAndPreloadNextTrack({ token: freshToken });
           }
         }
       }
@@ -201,9 +272,9 @@ export default function App() {
 
     const interval = setInterval(checkAndProactivelyRefreshToken, 3 * 60 * 1000);
     return () => clearInterval(interval);
-  }, [isAuthenticated]);
+  }, [isAuthenticated, scheduleAndPreloadNextTrack]);
 
-  // Initialize single exclusive audio engine, MediaSession, and instant IndexedDB session restore on mount
+  // Initialize single exclusive audio engine, MediaSession, global media keys, and instant IndexedDB session restore on mount
   useEffect(() => {
     audioEngine.stopAllOtherAudioSources();
 
@@ -218,57 +289,33 @@ export default function App() {
       // ignore
     }
 
-    // Permanent steering wheel play/pause handlers bound to currentStationRef
-    const handleMediaSessionPlay = async () => {
-      const stationOrTrack =
-        currentStationRef.current || playbackStateRef.current.currentTrack || playbackStateRef.current.queue[0] || null;
-      if (!stationOrTrack) return;
-
+    const handleAutoAdvanceTrack = (nextTrack: Track, nextIndex: number, isOffline: boolean) => {
+      playRequestIdRef.current = audioEngine.getCurrentRequestId();
       setShowResumeOverlay(false);
       setPlaybackState((prev) => ({
         ...prev,
-        currentTrack: stationOrTrack,
-        isPlaying: true
+        currentTrack: nextTrack,
+        queueIndex: nextIndex,
+        currentTime: 0,
+        isPlaying: true,
+        isOffline
       }));
-      if ('mediaSession' in navigator) {
-        try {
-          navigator.mediaSession.playbackState = 'playing';
-        } catch {
-          // ignore
-        }
-      }
-
-      // If audio element already has active buffer loaded and paused, resume immediately; otherwise reload with atomic playRequestIdRef
-      if (audioEngine.hasLoadedSourceFor(stationOrTrack.id)) {
-        const resumed = audioEngine.resumeOrReloadActiveTrack();
-        if (resumed) {
-          persistDriveSession({ track: stationOrTrack, wasPlaying: true });
-          return;
-        }
-      }
-
-      const reqId = ++playRequestIdRef.current;
-      const activeTok = tokenRef.current || GoogleDriveAuth.getStoredToken();
-      const resumeSec = audioEngine.getCurrentTime() || playbackStateRef.current.currentTime || 0;
-      try {
-        const { isOffline } = await audioEngine.playTrack(
-          stationOrTrack,
-          activeTok,
-          settingsRef.current,
-          resumeSec
-        );
-        if (reqId !== playRequestIdRef.current) return;
-        setPlaybackState((prev) => ({ ...prev, isPlaying: true, isOffline }));
-        persistDriveSession({ track: stationOrTrack, wasPlaying: true });
-      } catch (e) {
-        console.error('Steering wheel MediaSession play error:', e);
-      }
+      persistDriveSession({
+        track: nextTrack,
+        queue: playbackStateRef.current.queue,
+        currentTime: 0,
+        wasPlaying: true
+      });
+      // Immediately pre-download the NEXT track after this auto-advanced one into RAM + IndexedDB
+      scheduleAndPreloadNextTrack({
+        queue: playbackStateRef.current.queue,
+        queueIndex: nextIndex
+      });
     };
 
-    const handleMediaSessionPause = () => {
-      audioEngine.pausePlaybackPreservingSession();
-      setPlaybackState((prev) => ({ ...prev, isPlaying: false }));
-      persistDriveSession({ wasPlaying: false });
+    const handleTrackPlaying = () => {
+      // As soon as any track starts playing ('playing' event), ensure the next track in queue has its Blob URL ready in RAM
+      scheduleAndPreloadNextTrack();
     };
 
     audioEngine.setCallbacks(
@@ -280,7 +327,7 @@ export default function App() {
         }));
       },
       () => {
-        nextTrackRef.current();
+        actionsRef.current.next();
       },
       (isPlaying) => {
         setPlaybackState((prev) => ({ ...prev, isPlaying }));
@@ -289,14 +336,55 @@ export default function App() {
         }
       },
       () => {
-        prevTrackRef.current();
+        actionsRef.current.prev();
       },
       () => {
-        nextTrackRef.current();
+        actionsRef.current.next();
       },
-      handleMediaSessionPlay,
-      handleMediaSessionPause
+      () => {
+        actionsRef.current.play();
+      },
+      () => {
+        actionsRef.current.pause();
+      },
+      handleAutoAdvanceTrack,
+      handleTrackPlaying
     );
+
+    // Permanent MediaSession handlers bound through actionsRef.current so closures never become stale
+    if ('mediaSession' in navigator) {
+      try {
+        navigator.mediaSession.setActionHandler('play', () => actionsRef.current.play());
+        navigator.mediaSession.setActionHandler('pause', () => actionsRef.current.pause());
+        navigator.mediaSession.setActionHandler('stop', () => actionsRef.current.pause());
+        navigator.mediaSession.setActionHandler('nexttrack', () => actionsRef.current.next());
+        navigator.mediaSession.setActionHandler('previoustrack', () => actionsRef.current.prev());
+      } catch {
+        // ignore
+      }
+    }
+
+    // Global keyboard listener for Chromium standard media keys (AVRCP backup for Tesla steering wheel left scroll button)
+    const handleGlobalMediaKeyDown = (e: KeyboardEvent) => {
+      const key = e.key || e.code;
+      if (key === 'MediaPlayPause') {
+        e.preventDefault();
+        actionsRef.current.togglePlay();
+      } else if (key === 'MediaPlay') {
+        e.preventDefault();
+        actionsRef.current.play();
+      } else if (key === 'MediaPause' || key === 'MediaStop') {
+        e.preventDefault();
+        actionsRef.current.pause();
+      } else if (key === 'MediaTrackNext') {
+        e.preventDefault();
+        actionsRef.current.next();
+      } else if (key === 'MediaTrackPrevious') {
+        e.preventDefault();
+        actionsRef.current.prev();
+      }
+    };
+    window.addEventListener('keydown', handleGlobalMediaKeyDown);
 
     audioEngine.updateSettings(settings);
     AudioCacheDB.getCacheSizeMB().then(setCacheSize);
@@ -314,7 +402,10 @@ export default function App() {
     };
     checkTeslaSession();
     window.addEventListener('storage', checkTeslaSession);
-    return () => window.removeEventListener('storage', checkTeslaSession);
+    return () => {
+      window.removeEventListener('storage', checkTeslaSession);
+      window.removeEventListener('keydown', handleGlobalMediaKeyDown);
+    };
   }, []);
 
   const restorePersistedSessionImmediately = async () => {
@@ -602,6 +693,7 @@ export default function App() {
 
     const index = queueList.findIndex((t) => t.id === track.id);
     const resolvedIndex = index >= 0 ? index : 0;
+    const resolvedShuffle = enableShuffle !== undefined ? enableShuffle : playbackStateRef.current.shuffle;
 
     setPlaybackState((prev) => ({
       ...prev,
@@ -610,7 +702,7 @@ export default function App() {
       queueIndex: resolvedIndex,
       currentTime: 0,
       isPlaying: true,
-      shuffle: enableShuffle !== undefined ? enableShuffle : prev.shuffle
+      shuffle: resolvedShuffle
     }));
 
     persistDriveSession({
@@ -622,12 +714,20 @@ export default function App() {
 
     const activeTok = token || GoogleDriveAuth.getStoredToken();
 
+    // Immediately schedule and start pre-downloading the exact next track into RAM + IndexedDB
+    scheduleAndPreloadNextTrack({
+      queue: queueList,
+      queueIndex: resolvedIndex,
+      shuffle: resolvedShuffle,
+      token: activeTok
+    });
+
     try {
       const { isOffline } = await audioEngine.playTrack(track, activeTok, settings);
       if (reqId !== playRequestIdRef.current) return;
 
       setPlaybackState((prev) => ({ ...prev, isPlaying: true, isOffline }));
-      audioEngine.prewarmNextTracks(queueList, resolvedIndex, activeTok, settings.bufferAheadCount);
+      AudioCacheDB.getCacheSizeMB().then(setCacheSize);
     } catch (e: any) {
       if (reqId !== playRequestIdRef.current) return;
       if (e.message === 'UNAUTHORIZED') {
@@ -647,6 +747,58 @@ export default function App() {
     }
   };
 
+  const handlePlay = async () => {
+    const stationOrTrack =
+      currentStationRef.current ||
+      playbackStateRef.current.currentTrack ||
+      playbackStateRef.current.queue[0] ||
+      null;
+    if (!stationOrTrack) return;
+
+    setShowResumeOverlay(false);
+    setPlaybackState((prev) => ({
+      ...prev,
+      currentTrack: stationOrTrack,
+      isPlaying: true
+    }));
+
+    // 1. Resume AudioContext, reactivate silent keep-alive oscillator (gain = 0.0001), and immediately call audio.play()
+    if (audioEngine.hasLoadedSourceFor(stationOrTrack.id)) {
+      const resumed = await audioEngine.resumeImmediateFromSteeringWheel();
+      if (resumed) {
+        persistDriveSession({ track: stationOrTrack, wasPlaying: true });
+        return;
+      }
+    }
+
+    // 2. If track wasn't loaded on <audio> yet, load & play it
+    const reqId = ++playRequestIdRef.current;
+    const activeTok = tokenRef.current || GoogleDriveAuth.getStoredToken();
+    const resumeSec = audioEngine.getCurrentTime() || playbackStateRef.current.currentTime || 0;
+    try {
+      const { isOffline } = await audioEngine.playTrack(
+        stationOrTrack,
+        activeTok,
+        settingsRef.current,
+        resumeSec
+      );
+      if (reqId !== playRequestIdRef.current) return;
+      setPlaybackState((prev) => ({ ...prev, isPlaying: true, isOffline }));
+      persistDriveSession({ track: stationOrTrack, wasPlaying: true });
+    } catch (e) {
+      console.error('Steering wheel / MediaSession play error:', e);
+    }
+  };
+
+  const handlePause = () => {
+    const stationOrTrack =
+      currentStationRef.current || playbackStateRef.current.currentTrack || null;
+    // Never set MediaSession playbackState = 'none' or clear metadata; keep playbackState = 'paused'
+    audioEngine.pausePlaybackPreservingSession(stationOrTrack);
+    setPlaybackState((prev) => ({ ...prev, isPlaying: false }));
+    persistDriveSession({ wasPlaying: false });
+  };
+
   const handleTogglePlay = async () => {
     if (showResumeOverlay && playbackState.currentTrack) {
       await handleResumeNow();
@@ -661,9 +813,11 @@ export default function App() {
       return;
     }
 
-    const playing = audioEngine.togglePlayPause();
-    setPlaybackState((prev) => ({ ...prev, isPlaying: playing }));
-    persistDriveSession({ wasPlaying: playing });
+    if (playbackStateRef.current.isPlaying && audioEngine.isAudioPlaying()) {
+      handlePause();
+    } else {
+      await handlePlay();
+    }
 
     if (hasTeslaSession) {
       TeslaFleetService.sendCommand('media_toggle_playback');
@@ -682,17 +836,17 @@ export default function App() {
     const { queue, queueIndex, repeatMode, shuffle } = playbackStateRef.current;
     if (queue.length === 0) return;
 
-    let nextIndex = queueIndex + 1;
-    if (shuffle) {
-      nextIndex = Math.floor(Math.random() * queue.length);
-    } else if (nextIndex >= queue.length) {
-      if (repeatMode === 'all') {
-        nextIndex = 0;
-      } else {
-        setPlaybackState((prev) => ({ ...prev, isPlaying: false }));
-        persistDriveSession({ wasPlaying: false });
-        return;
-      }
+    // Prefer the exact pre-planned next index whose Blob URL was already pre-downloaded in RAM
+    let nextIndex =
+      plannedNextIndexRef.current !== null &&
+      plannedNextIndexRef.current >= 0 &&
+      plannedNextIndexRef.current < queue.length
+        ? plannedNextIndexRef.current
+        : computeNextQueueIndex(queue, queueIndex, repeatMode, shuffle);
+
+    if (nextIndex === null) {
+      handlePause();
+      return;
     }
 
     const nextTrack = queue[nextIndex];
@@ -714,11 +868,20 @@ export default function App() {
       });
 
       const activeTok = token || GoogleDriveAuth.getStoredToken();
+      // Pre-schedule the subsequent track immediately
+      scheduleAndPreloadNextTrack({
+        queue,
+        queueIndex: nextIndex,
+        repeatMode,
+        shuffle,
+        token: activeTok
+      });
+
       try {
         const { isOffline } = await audioEngine.playTrack(nextTrack, activeTok, settings);
         if (reqId !== playRequestIdRef.current) return;
         setPlaybackState((prev) => ({ ...prev, isPlaying: true, isOffline }));
-        audioEngine.prewarmNextTracks(queue, nextIndex, activeTok, settings.bufferAheadCount);
+        AudioCacheDB.getCacheSizeMB().then(setCacheSize);
       } catch (e) {
         console.error('Next track error:', e);
       }
@@ -726,7 +889,7 @@ export default function App() {
   };
 
   const handlePrevTrack = async () => {
-    const { queue, queueIndex } = playbackStateRef.current;
+    const { queue, queueIndex, repeatMode, shuffle } = playbackStateRef.current;
     if (queue.length === 0) return;
 
     let prevIndex = queueIndex - 1;
@@ -751,6 +914,14 @@ export default function App() {
       });
 
       const activeTok = token || GoogleDriveAuth.getStoredToken();
+      scheduleAndPreloadNextTrack({
+        queue,
+        queueIndex: prevIndex,
+        repeatMode,
+        shuffle,
+        token: activeTok
+      });
+
       try {
         const { isOffline } = await audioEngine.playTrack(prevTrack, activeTok, settings);
         if (reqId !== playRequestIdRef.current) return;
@@ -763,6 +934,13 @@ export default function App() {
 
   nextTrackRef.current = handleNextTrack;
   prevTrackRef.current = handlePrevTrack;
+  actionsRef.current = {
+    play: handlePlay,
+    pause: handlePause,
+    togglePlay: handleTogglePlay,
+    next: handleNextTrack,
+    prev: handlePrevTrack
+  };
 
   const handleSeek = (time: number) => {
     audioEngine.seek(time);
@@ -923,8 +1101,13 @@ export default function App() {
               const modes: ('off' | 'all' | 'one')[] = ['off', 'all', 'one'];
               const next = modes[(modes.indexOf(playbackState.repeatMode) + 1) % modes.length];
               setPlaybackState((prev) => ({ ...prev, repeatMode: next }));
+              scheduleAndPreloadNextTrack({ repeatMode: next });
             }}
-            onToggleShuffle={() => setPlaybackState((prev) => ({ ...prev, shuffle: !prev.shuffle }))}
+            onToggleShuffle={() => {
+              const nextShuffle = !playbackState.shuffle;
+              setPlaybackState((prev) => ({ ...prev, shuffle: nextShuffle }));
+              scheduleAndPreloadNextTrack({ shuffle: nextShuffle });
+            }}
             onTeslaVolumeDown={handleTeslaVolumeDown}
             onTeslaVolumeUp={handleTeslaVolumeUp}
           />

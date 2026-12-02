@@ -61,50 +61,31 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
             <p className="text-xs text-[#475569] dark:text-[#94A3B8]">Fundido suave al iniciar cada pista (0s = desactivado, hasta 12s).</p>
           </div>
 
-          {/* AGC Switch */}
-          <div className="flex items-center justify-between p-4 bg-[#F8FAFC] dark:bg-[#16181C] rounded-xl border border-[#E2E8F0] dark:border-[#2A2D34]">
-            <div className="flex items-center gap-3">
-              <Zap className="w-5 h-5 text-amber-500 dark:text-amber-400" />
-              <div>
-                <h4 className="text-sm font-semibold text-[#0F172A] dark:text-[#F8FAFC]">Nivelador Dinámico (AGC)</h4>
-                <p className="text-xs text-[#475569] dark:text-[#94A3B8]">Iguala el volumen entre canciones antiguas y modernas</p>
-              </div>
-            </div>
-            <label className="relative inline-flex items-center cursor-pointer">
-              <input
-                type="checkbox"
-                checked={settings.agcEnabled}
-                onChange={(e) => onChangeSettings({ ...settings, agcEnabled: e.target.checked })}
-                className="sr-only peer"
-              />
-              <div className="w-11 h-6 bg-[#CBD5E1] dark:bg-[#2A2D34] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#3B82F6]"></div>
-            </label>
-          </div>
-
-          {/* Tesla Auto-Dim on Reverse Gear (R) Switch */}
-          <div className="flex items-center justify-between p-4 bg-[#F8FAFC] dark:bg-[#16181C] rounded-xl border border-[#E2E8F0] dark:border-[#2A2D34]">
-            <div className="flex items-center gap-3">
-              <Shield className="w-5 h-5 text-[#15803D] dark:text-emerald-400" />
-              <div>
-                <h4 className="text-sm font-semibold text-[#0F172A] dark:text-[#F8FAFC]">Atenuar volumen al aparcar (Marcha Atrás)</h4>
-                <p className="text-xs text-[#475569] dark:text-[#94A3B8]">
-                  Baja el volumen del Tesla (-3) al poner la marcha <strong className="text-[#0F172A] dark:text-[#F8FAFC]">R</strong> y lo restaura (+3) al pasar a <strong className="text-[#0F172A] dark:text-[#F8FAFC]">D</strong> o <strong className="text-[#0F172A] dark:text-[#F8FAFC]">P</strong>
-                </p>
-              </div>
-            </div>
-            <label className="relative inline-flex items-center cursor-pointer">
-              <input
-                type="checkbox"
-                checked={settings.autoDimOnReverse}
-                onChange={(e) => onChangeSettings({ ...settings, autoDimOnReverse: e.target.checked })}
-                className="sr-only peer"
-              />
-              <div className="w-11 h-6 bg-[#CBD5E1] dark:bg-[#2A2D34] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-600"></div>
-            </label>
-          </div>
-
-          {/* 3-Band Equalizer */}
+          {/* 3-Band Equalizer + Nivelador de Volumen (Auto-Gain) */}
           <div className="space-y-4 p-4 bg-[#F8FAFC] dark:bg-[#16181C] rounded-xl border border-[#E2E8F0] dark:border-[#2A2D34]">
+            <div className="flex items-center justify-between pb-3 border-b border-[#E2E8F0] dark:border-[#2A2D34]">
+              <div className="flex items-center gap-2.5">
+                <Zap className="w-4 h-4 text-sky-500 dark:text-sky-400 shrink-0" />
+                <div>
+                  <h4 className="text-sm font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+                    Nivelador de Volumen (Auto-Gain)
+                  </h4>
+                  <p className="text-xs text-[#475569] dark:text-[#94A3B8]">
+                    Normalización RMS (0.55x–1.85x) + Compresor dinámico de cabina
+                  </p>
+                </div>
+              </div>
+              <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  checked={settings.agcEnabled}
+                  onChange={(e) => onChangeSettings({ ...settings, agcEnabled: e.target.checked })}
+                  className="sr-only peer"
+                />
+                <div className="w-11 h-6 bg-[#CBD5E1] dark:bg-[#2A2D34] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#3B82F6]"></div>
+              </label>
+            </div>
+
             <h4 className="text-sm font-semibold text-[#0F172A] dark:text-[#F8FAFC] flex items-center gap-2">
               <Volume2 className="w-4 h-4 text-[#3B82F6] dark:text-[#4DA8FF]" />
               Ecualizador de Cabina (3 Bandas)
@@ -169,6 +150,28 @@ export const AudioSettingsModal: React.FC<AudioSettingsModalProps> = ({
                 className="w-full h-1.5 bg-[#E2E8F0] dark:bg-[#2A2D34] rounded-lg appearance-none accent-[#3B82F6]"
               />
             </div>
+          </div>
+
+          {/* Tesla Auto-Dim on Reverse Gear (R) Switch */}
+          <div className="flex items-center justify-between p-4 bg-[#F8FAFC] dark:bg-[#16181C] rounded-xl border border-[#E2E8F0] dark:border-[#2A2D34]">
+            <div className="flex items-center gap-3">
+              <Shield className="w-5 h-5 text-[#15803D] dark:text-emerald-400" />
+              <div>
+                <h4 className="text-sm font-semibold text-[#0F172A] dark:text-[#F8FAFC]">Atenuar volumen al aparcar (Marcha Atrás)</h4>
+                <p className="text-xs text-[#475569] dark:text-[#94A3B8]">
+                  Baja el volumen del Tesla (-3) al poner la marcha <strong className="text-[#0F172A] dark:text-[#F8FAFC]">R</strong> y lo restaura (+3) al pasar a <strong className="text-[#0F172A] dark:text-[#F8FAFC]">D</strong> o <strong className="text-[#0F172A] dark:text-[#F8FAFC]">P</strong>
+                </p>
+              </div>
+            </div>
+            <label className="relative inline-flex items-center cursor-pointer">
+              <input
+                type="checkbox"
+                checked={settings.autoDimOnReverse}
+                onChange={(e) => onChangeSettings({ ...settings, autoDimOnReverse: e.target.checked })}
+                className="sr-only peer"
+              />
+              <div className="w-11 h-6 bg-[#CBD5E1] dark:bg-[#2A2D34] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-600"></div>
+            </label>
           </div>
 
           {/* Buffer & Cache Manager */}
