@@ -94,16 +94,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             <span className="hidden lg:inline">Inicio</span>
           </button>
 
-          {/* Cache badge */}
-          <div
-            className="h-8 sm:h-9 px-2 sm:px-2.5 lg:px-3 flex items-center gap-1 sm:gap-1.5 rounded-lg sm:rounded-xl bg-[#F8FAFC] dark:bg-[#16181C] border border-[#E2E8F0] dark:border-[#2A2D34] text-[10px] sm:text-xs font-semibold text-[#0F172A] dark:text-[#F8FAFC] whitespace-nowrap shrink-0"
-            title="Caché offline anti-túneles almacenada en IndexedDB"
-          >
-            <span className="w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-emerald-500 shrink-0"></span>
-            <Radio className="hidden sm:inline w-3.5 h-3.5 text-[#3B82F6] dark:text-[#4DA8FF] shrink-0" />
-            <span className="hidden md:inline text-[#475569] dark:text-[#94A3B8] font-medium">Cache:</span>
-            <span className="font-mono font-bold">{cacheSize} MB</span>
-          </div>
+
 
           {/* [EQ] */}
           <button
