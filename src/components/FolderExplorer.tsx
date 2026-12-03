@@ -33,6 +33,20 @@ interface FolderExplorerProps {
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
+export const WindowsFolderIcon: React.FC<{ className?: string }> = ({ className = "w-5 h-5" }) => (
+  <svg className={className} viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path d="M3 7C3 5.89543 3.89543 5 5 5H9.58579C10.1162 5 10.6235 5.21071 11 5.58579L12.4142 7H19C20.1046 7 21 7.89543 21 9V17C21 18.1046 20.1046 19 19 19H5C3.89543 19 3 18.1046 3 17V7Z" fill="#D97706"/>
+    <path d="M3 9C3 8.44772 3.44772 8 4 8H20C20.5523 8 21 8.44772 21 9V18C21 18.5523 20.5523 19 20 19H4C3.44772 19 3 18.5523 3 18V9Z" fill="url(#winFolderGrad)"/>
+    <path d="M3 9.5H21" stroke="rgba(255,255,255,0.35)" strokeWidth="1"/>
+    <defs>
+      <linearGradient id="winFolderGrad" x1="12" y1="8" x2="12" y2="19" gradientUnits="userSpaceOnUse">
+        <stop stopColor="#FCD34D"/>
+        <stop offset="1" stopColor="#F59E0B"/>
+      </linearGradient>
+    </defs>
+  </svg>
+);
+
 export const FolderExplorer: React.FC<FolderExplorerProps> = ({
   library,
   currentTrack,
@@ -209,7 +223,7 @@ export const FolderExplorer: React.FC<FolderExplorerProps> = ({
             }`}
             title="Explorador por carpetas"
           >
-            <Folder className="w-3.5 h-3.5 shrink-0" />
+            <WindowsFolderIcon className="w-3.5 h-3.5 shrink-0" />
             <span>Carpetas</span>
           </button>
           <button
@@ -265,7 +279,7 @@ export const FolderExplorer: React.FC<FolderExplorerProps> = ({
                       {isRoot ? (
                         <Home className="w-4 h-4 text-sky-500 dark:text-sky-400 shrink-0" />
                       ) : (
-                        <FolderOpen className="w-4 h-4 text-sky-500 dark:text-sky-400 shrink-0" />
+                        <WindowsFolderIcon className="w-4 h-4 shrink-0" />
                       )}
                       {(!isRoot || isLast) && (
                         <span className="truncate">{node.name}</span>
@@ -312,11 +326,11 @@ export const FolderExplorer: React.FC<FolderExplorerProps> = ({
         {viewMode === 'explorer' && !searchQuery && parentFolder && (
           <div
             onClick={() => setCurrentFolderId(parentFolder.id)}
-            className="min-h-[60px] flex items-center justify-between p-3 rounded-[12px] bg-[#F8FAFC] hover:bg-[#EFF6FF] border border-[#E2E8F0] hover:border-[#93C5FD] dark:bg-[#16181C] dark:hover:bg-[#22252B] dark:border-[#2A2D34] cursor-pointer text-[#0F172A] dark:text-[#F8FAFC] transition-colors active:scale-[0.99]"
+            className="min-h-[60px] flex items-center justify-between p-3 rounded-[12px] bg-amber-500/10 hover:bg-amber-500/15 border border-amber-400/20 hover:border-amber-400/40 text-[#0F172A] dark:text-[#F8FAFC] transition-colors active:scale-[0.99]"
           >
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-[10px] bg-white dark:bg-[#1C1E22] border border-[#E2E8F0] dark:border-[#2A2D34] text-[#3B82F6] dark:text-[#4DA8FF] flex items-center justify-center">
-                <ArrowUp className="w-5 h-5" />
+              <div className="w-10 h-10 rounded-[10px] bg-white/80 dark:bg-[#1C1E22] border border-amber-400/30 dark:border-amber-400/20 text-[#3B82F6] dark:text-[#4DA8FF] flex items-center justify-center">
+                <ArrowUp className="w-5 h-5 text-amber-600 dark:text-amber-400" />
               </div>
               <div>
                 <p className="text-sm font-semibold text-[#0F172A] dark:text-[#F8FAFC]">.. (Subir a {parentFolder.name})</p>
@@ -332,7 +346,7 @@ export const FolderExplorer: React.FC<FolderExplorerProps> = ({
           <div>
             <div className="flex items-center justify-between px-1 mb-2">
               <h3 className="text-xs font-bold text-[#475569] dark:text-[#94A3B8] uppercase tracking-wider flex items-center gap-1.5">
-                <Folder className="w-3.5 h-3.5 text-[#3B82F6] dark:text-[#4DA8FF]" />
+                <WindowsFolderIcon className="w-4 h-4" />
                 <span>
                   Carpetas ({searchQuery ? searchedSubfolders.length : activeSubfolders.length})
                 </span>
@@ -362,19 +376,19 @@ export const FolderExplorer: React.FC<FolderExplorerProps> = ({
                     }}
                     className={`group min-h-[60px] flex items-center justify-between p-3 rounded-[12px] transition-all cursor-pointer border active:scale-[0.99] ${
                       isContainingCurrentTrack
-                        ? 'bg-[#EFF6FF] border-[#93C5FD] text-[#0F172A] dark:bg-[#3B82F6]/15 dark:border-[#4DA8FF]/60 dark:text-[#F8FAFC]'
-                        : 'bg-[#F8FAFC] border-[#E2E8F0] hover:bg-[#EFF6FF] hover:border-[#93C5FD] text-[#0F172A] dark:bg-[#16181C] dark:border-[#2A2D34] dark:hover:bg-[#22252B] dark:hover:border-[#3B82F6]/50 dark:text-[#F8FAFC]'
+                        ? 'bg-amber-500/20 border-amber-400/60 text-[#0F172A] dark:bg-amber-500/20 dark:border-amber-400/60 dark:text-[#F8FAFC]'
+                        : 'bg-amber-500/10 border border-amber-400/20 rounded-xl hover:bg-amber-500/15 hover:border-amber-400/40 text-[#0F172A] dark:bg-amber-500/10 dark:border-amber-400/20 dark:hover:bg-amber-500/15 dark:hover:border-amber-400/40 dark:text-[#F8FAFC]'
                     }`}
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       <div
                         className={`w-10 h-10 rounded-[10px] flex items-center justify-center shrink-0 border transition-colors ${
                           isContainingCurrentTrack
-                            ? 'bg-[#3B82F6] text-white border-[#3B82F6]'
-                            : 'bg-white border-[#E2E8F0] text-[#3B82F6] dark:bg-[#1C1E22] dark:border-[#2A2D34] dark:text-[#4DA8FF]'
+                            ? 'bg-amber-500/30 border-amber-400/60 text-amber-500'
+                            : 'bg-white/80 border-amber-400/30 dark:bg-[#1C1E22] dark:border-amber-400/20'
                         }`}
                       >
-                        <Folder className="w-5 h-5" />
+                        <WindowsFolderIcon className="w-6 h-6" />
                       </div>
                       <div className="min-w-0">
                         <p

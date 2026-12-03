@@ -91,7 +91,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             title="Volver al Launcher / Hub"
           >
             <Home className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#3B82F6] dark:text-[#4DA8FF] shrink-0" />
-            <span className="hidden lg:inline">Inicio</span>
+            <span className="inline">Inicio</span>
           </button>
 
 
